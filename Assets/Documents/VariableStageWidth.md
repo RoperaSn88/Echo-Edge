@@ -96,14 +96,27 @@ Unit, 4, 18, Enar
 - 盤面は **左端固定で右に伸びる**（★。プレイヤー位置 x=-8・帰還位置・左の barrier・城壁側の見た目は変えない）。
 - **シーン作業**（ロペさん。手順は 4章）
   1. `Tilemap (1)` の x = 8.5 列の brick（z -5.5〜2.5 の9個）を `Grid` の外の新規 GameObject `RightWall` の子に移す。
-     `RightWall` の位置は (8.5, 1, 0) 相当にして、子はローカル (0, 0, z) に並べる。
+     見た目の位置は今と同じまま（= 横幅 16 の位置）にしておく。`RightWall` 自体の位置はどこでもよい（子ごと差分で動かすため）。
   2. 床（`Tilemap` の stone）と、奥の壁（`Tilemap (1)(2)` の z=3.5 行）、手前の barrier（`Tilemap (1)` の z=-6.5 行）、手前の縁（`Tilemap` の z=-6.5 brick）を、
      **最大幅のときの右壁（x = -7.5 + 24 = 16.5）の1マス右（x = 17.5）まで**敷く。
      - 床と奥の壁はすでに 17.5 まであるので、主に手前の barrier 行（現在 14.5 まで）を 15.5〜17.5 に足す。
 - **新規 `StageFrameView`**（`Assets/Scripts/Presenteation/Battle/StageFrameView.cs`、シーンに1つ）
-  - `[SerializeField] Transform _rightWall;` 
-  - `Apply(int width)`: `_rightWall.position.x = MapManager.Instance.GetBasePos().x + width`（16マスで 8.5）。
-    `Physics.SyncTransforms()` を呼んで、同フレーム内の予測線レイキャストにも反映させる。
+  - 右壁を入れる Transform の変数を用意する。
+    ```csharp
+    /// <summary>右端の壁（横幅 16 のときの位置に置いておく）</summary>
+    [SerializeField] private Transform _rightWall;
+    private Vector3 _rightWallBasePosition;   // Awake で _rightWall.position を保存
+    ```
+  - **基準はシーンに置いた今の位置 = 横幅 16 のときの位置**。座標を計算で決めず、置いた位置からの差分だけ動かす。
+  - `Apply(int width)`:
+    ```csharp
+    var offset = width - MapManager.DefaultMapWidth;            // 16 なら 0
+    _rightWall.position = _rightWallBasePosition + Vector3.right * offset;
+    ```
+    - 幅 16 のときは基準位置のまま（何もしないのと同じ）。16 以外のときだけ x が (width - 16) マスずれる（1マス = 1unit）。例: 20 → +4、12 → -4。
+    - ウェーブで 20 → 16 に戻ったときも基準位置へ戻る（毎回「基準＋差分」で置くため、ずれが積み重ならない）。
+    - `_rightWall` が未設定なら警告ログだけ出して動かさない。
+    - 動かしたあと `Physics.SyncTransforms()` を呼び、同じフレーム内の予測線レイキャストにも反映させる。
   - 右壁より右の床は「場外」として見えたままになる（現状も 8.5〜17.5 に床が見えているので同じ見た目）。
 - 右壁より右のマスはクリックしても `IsInBounds` で弾かれるので、装備の置き先にはならない（現状どおり）。
 
@@ -170,10 +183,10 @@ Unit, 4, 18, Enar
 1. **右壁の分離**: `Grid/Tilemap (1)` の x = 8.5、z = -5.5〜2.5 の brick 9個を、`Grid` の外に作った `RightWall`（空の GameObject）の子へ移す。
    Tile Palette で消して `RightWall` の下に brick.prefab を置き直す方が確実（Tilemap の子のままだとパレット操作で消える可能性があるため）。
 2. **最大幅ぶんの敷き足し**: 手前の barrier 行（`Tilemap (1)`、z = -6.5）を x = 17.5 まで、手前の縁（`Tilemap`、z = -6.5 brick）も同様に。床と奥の壁が 17.5 まであることを確認。
-3. MainGame に `StageFrameView` を置き、`Right Wall` に `RightWall` を割り当てる（未設定なら右壁は動かさず警告ログ）。
+3. MainGame に `StageFrameView` を置き、`Right Wall` に `RightWall` を割り当てる（未設定なら右壁は動かさず警告ログ）。`RightWall` は横幅 16 の位置に置いたままにする。
 4. 確認
    - 既存ステージ（3列目なし）が今までどおり 16 マスで遊べる。
-   - CSV 1行目を `1, 0, 24` にしたウェーブで、右壁が x = 16.5 に来る／一閃が右壁で反射する／敵が w=23 から歩いてくる／通常・真上視点で盤面全体が映る。
-   - `1, 0, 8` でも同様（カメラ距離は 13 のまま、右壁が x = 0.5）。
+   - CSV 1行目を `1, 0, 24` にしたウェーブで、右壁が今の位置から +8（x = 16.5）に来る／一閃が右壁で反射する／敵が w=23 から歩いてくる／通常・真上視点で盤面全体が映る。
+   - `1, 0, 8` でも同様（カメラ距離は 13 のまま、右壁が今の位置から -8（x = 0.5）に来る）。
    - ウェーブ間で幅が変わるステージで、切替後に壁・カメラが新しい幅に合っている。
    - ステージエディタで幅を変えて保存 → 1行目に3列目が書かれる、範囲外の配置に警告が出る。
