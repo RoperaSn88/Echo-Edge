@@ -167,6 +167,30 @@ namespace EchoEdge.Domain.Battle
         }
 
         /// <summary>
+        /// 防御力を無視してダメージを受ける（トラップの割合ダメージなど）。無敵状態なら受けない。
+        /// surviveLethal が true の場合、致死ダメージを受けてもHPを1残す（食いしばり）。
+        /// </summary>
+        /// <param name="amount">ダメージ量</param>
+        /// <param name="surviveLethal">致死ダメージを受けたときにHPを1残すか</param>
+        /// <returns>(実際に受けたダメージ量, 死亡したか)</returns>
+        public UniTask<(int damage, bool isDeath)> DamageIgnoringDefend(int amount, bool surviveLethal)
+        {
+            if (IsInvincible)
+            {
+                return UniTask.FromResult((0, false));
+            }
+
+            var damage = Mathf.Max(0, amount);
+            if (surviveLethal && damage >= _hp.Current)
+            {
+                damage = Mathf.Max(0, _hp.Current - 1);
+            }
+            _hp = _hp.TakeDamage(damage);
+
+            return UniTask.FromResult((damage, _hp.IsDead));
+        }
+
+        /// <summary>
         /// 経験値を加算する。
         /// </summary>
         public void AddExperience(int experience)
