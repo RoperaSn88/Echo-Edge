@@ -120,18 +120,58 @@ Unit, 4, 18, Enar
   - 右壁より右の床は「場外」として見えたままになる（現状も 8.5〜17.5 に床が見えているので同じ見た目）。
 - 右壁より右のマスはクリックしても `IsInBounds` で弾かれるので、装備の置き先にはならない（現状どおり）。
 
-### 2-4. カメラ
-- `CameraManager` に `ApplyStageWidth(int width, Vector3 basePos)` を追加し、`StageFrameView.Apply` から呼ぶ。
-  - 基準点: `_baseCameraPos.x = basePos.x + (width - 1) * 0.5f`（16マスで 0。y・z は今の `CameraThing` のまま）。
-    カメラが通常位置にいる（移動中・追尾中でない）なら `_defaultCameraPos.position` も即座に合わせる。ウェーブ切替時は `NextWavePhase` の `ActResetCameraTarget()` で新しい基準点へ戻る。
-  - 通常視点の距離: const `DefaultCameraDistance` をフィールド `_defaultCameraDistance` にし、
-    `max(13, 横に (width + 2) unit が入る距離)` にする。
-    距離 = `(width + 2) * 0.5 / (tan(FOV/2) * aspect) * 余白(1.05)` を目安に。16マスなら 13 のまま。
-    `ResetCameraTarget`・`ActMoveCameraToDefault` などの `DefaultCameraDistance` 参照と `CalculateFramingDistance` のクランプ上限をこのフィールドに置換。
-  - 真上視点: `EnterTopDownAimView` で `Lens.OrthographicSize = max(5, (width + 2) * 0.5 / aspect)`、`ExitTopDownAimView` で元の値に戻す。
-    直交投影では映る範囲は距離で変わらないので、`TopCameraDistance`（9）はそのまま。
-  - aspect は `Camera.main.aspect`。
-- 幅 24 の上限は「真上視点で横 26 unit を映しても敵スプライトが小さすぎない」範囲として仮置き。実機で見て調整する。
+### 2-4. カメラ（常にステージ全体を映す）
+**方針**: 今の横幅 16 のときのカメラ位置と OrthographicSize を「デフォルト」として保存し、幅が変わるたびに **デフォルト＋差分** で置き直す（右壁と同じ考え方）。
+今の画面の余白（16マスのときに盤面の左右に見えている量）がそのまま保たれる。
+
+#### 位置
+- 盤面は左端固定で右に (width − 16) マス伸びるので、盤面の中心は (width − 16) / 2 だけ右へ動く。
+  ```csharp
+  cameraPos = _defaultCameraBasePos + Vector3.right * ((width - 16) * 0.5f);
+  ```
+- `_defaultCameraBasePos` は `Initialize()` で保存している今の `_baseCameraPos`（`CameraThing` の位置）。`ActResetCameraTarget` などで戻る先（`_baseCameraPos`）をこの値で上書きする。
+
+#### OrthographicSize の式
+直交投影で画面に映る範囲は
+- 縦 = `2 × size`
+- 横 = `2 × size × aspect`（aspect = 画面の横 / 縦。16:9 なら 1.777…）
+
+で、カメラの距離には関係しない。横幅が (width − 16) マス = (width − 16) unit 増えたとき、**横に映る範囲を同じだけ増やせば左右の余白は16マスのときと変わらない**。
+横の範囲を ΔW 増やすには size を ΔW / (2 × aspect) 増やせばよいので、
+
+```
+size(width) = max( size16 , size16 + (width − 16) / (2 × aspect) )
+```
+
+- `size16` = 横幅 16 のときの OrthographicSize（今の値。シーンの vcam は 5）。
+- 例（16:9、size16 = 5）: 20マス → 5 + 4/3.56 ≒ **6.13**、24マス → ≒ **7.25**、16マス → 5。
+- **16 未満では size16 のまま**にする（`max`）。縦の 9 マスは幅に関係なく固定なので、size を小さくすると上下が切れるため。狭いステージは左右の余白が広がるだけ。
+- aspect は `Camera.main.aspect` を使う。ウィンドウサイズが変わる環境（unityroom など）では、aspect が変わったときにも同じ式で計算し直す（`LateUpdate` で前回の aspect と比べる程度でよい）。
+- 「余白も幅に比例させたい」場合は代わりに `size16 × width / 16` もあるが、縦の余白まで増えて盤面が小さく見えるので、上の差分式をおすすめ。
+
+```csharp
+private float CalcOrthographicSize(int width, float aspect)
+{
+    var size = _defaultOrthographicSize + (width - MapManager.DefaultMapWidth) / (2f * aspect);
+    return Mathf.Max(_defaultOrthographicSize, size);
+}
+```
+
+#### 透視投影（FOV 60）の通常視点で使う場合
+今の通常視点は透視投影（距離 13）、真上視点だけ Orthographic になっている。通常視点も同じ考え方で、盤面の位置で横に見える幅 `2 × d × tan(FOV/2) × aspect` を (width − 16) 増やすには
+
+```
+distance(width) = max( d16 , d16 + (width − 16) / (2 × tan(FOV/2) × aspect) )
+```
+（d16 = 13。16:9 なら 20マスで ≒ 14.95、24マスで ≒ 16.9）。カメラを 10° 傾けているぶん厳密ではないが、差は小さいので実機で余白を見て調整する。
+
+#### CameraManager の変更
+- `Initialize()` で `_defaultCameraBasePos`（= 今の `_baseCameraPos`）と `_defaultOrthographicSize`（= vcam の `Lens.OrthographicSize`）を保存する。
+- `ApplyStageWidth(int width)` を追加し、`StageFrameView.Apply` から呼ぶ。
+  - `_baseCameraPos` を「位置」の式で更新。カメラが通常位置にいる（移動中・追尾中でない）なら `_defaultCameraPos.position` も即座に合わせる。ウェーブ切替時は `NextWavePhase` の `ActResetCameraTarget()` で新しい位置へ戻る。
+  - `_cinemachineCamera.Lens.OrthographicSize` を上の式で更新。
+  - 通常視点が透視投影のままなら、const `DefaultCameraDistance` をフィールドにして距離の式で更新し、`ResetCameraTarget`・`ActMoveCameraToDefault` と `CalculateFramingDistance` のクランプ上限をこのフィールドに置換。
+- 攻撃時のズームや敵の攻撃カメラなど一時的に寄る演出はそのまま。戻る先（基準位置・サイズ）だけが幅に合う。
 
 ### 2-5. ウェーブ切替で幅が変わるとき
 - `NextWavePhase` は `ShowNextWave()` と `BuildStageFromCsv()` を並行で走らせているので、ウェーブ演出中に右壁が移動・カメラ基準点が変わる。
