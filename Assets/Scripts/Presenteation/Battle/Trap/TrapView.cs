@@ -1,3 +1,5 @@
+using System;
+using Cysharp.Threading.Tasks;
 using UnityEngine;
 
 using EchoEdge.Domain.Battle;
@@ -29,6 +31,14 @@ namespace EchoEdge.Presenter.Battle
         [Tooltip("発動したときに鳴らす SE。未設定なら鳴らさない")]
         [SerializeField]
         private AudioClip _activateSe;
+
+        [Tooltip("発動したときのヒットストップの長さ（実時間の秒）。0 でヒットストップしない")]
+        [SerializeField, Min(0f)]
+        private float _hitStopDuration = 0.15f;
+
+        [Tooltip("ヒットストップ中の TimeScale（小さいほど止まって見える）")]
+        [SerializeField, Range(0.001f, 1f)]
+        private float _hitStopTimeScale = 0.05f;
 
         /// <summary>
         /// このトラップの本体
@@ -84,6 +94,29 @@ namespace EchoEdge.Presenter.Battle
             if (_activateSe != null && AudioManager.Instance != null)
             {
                 AudioManager.Instance.PlaySe(_activateSe);
+            }
+
+            HitStopAsync().Forget();
+        }
+
+        /// <summary>
+        /// 発動したときのヒットストップ。一閃中のプレイヤーもその場で一瞬止まる。
+        /// ポーズ中・ほかのヒットストップ中（TimeScale が 1 未満）は行わない。
+        /// 戻すときは、自分が設定した TimeScale のままのときだけ 1 に戻す
+        /// （途中で敵の被弾演出・ポーズ・プレイヤー死亡演出が TimeScale を変えていたら、そちらに任せる）。
+        /// </summary>
+        private async UniTaskVoid HitStopAsync()
+        {
+            if (_hitStopDuration <= 0f || Time.timeScale < 1f) return;
+
+            Time.timeScale = _hitStopTimeScale;
+            try
+            {
+                await UniTask.Delay(TimeSpan.FromSeconds(_hitStopDuration), ignoreTimeScale: true);
+            }
+            finally
+            {
+                if (Mathf.Approximately(Time.timeScale, _hitStopTimeScale)) Time.timeScale = 1.0f;
             }
         }
     }

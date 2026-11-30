@@ -8,7 +8,7 @@ namespace EchoEdge.Domain.Battle
     public interface ITrapView
     {
         /// <summary>
-        /// 発動したときの演出（パーティクル・SE など）を再生する。効果の発動と同時に呼ばれ、演出の終わりは待たない
+        /// 発動したときの演出（パーティクル・SE・ヒットストップなど）を再生する。効果の発動と同時に呼ばれ、演出の終わりは待たない
         /// </summary>
         void PlayActivate();
     }
