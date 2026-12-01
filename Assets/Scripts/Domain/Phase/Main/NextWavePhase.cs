@@ -4,6 +4,7 @@ using UnityEngine;
 using EchoEdge.App.Battle;
 using EchoEdge.Domain.UI;
 using EchoEdge.Infra.Camera;
+using EchoEdge.Presenter.Battle;
 using EchoEdge.Presenter.UI;
 
 namespace EchoEdge.Domain.Phase
@@ -20,6 +21,9 @@ namespace EchoEdge.Domain.Phase
             // プレイヤーのターンが終わったので、防御による反射回数の増加を元に戻し、バフのターンを進める
             BattleManager.ClearReflectBonus();
             BattleManager.TickPlayerBuffs();
+
+            // 前のウェーブのチップは持ち越さない
+            ChipManager.ClearAllIfExists();
 
             await UniTask.WhenAll(
                 NextWaveView.Instance.ShowNextWave(),
