@@ -350,6 +350,44 @@ namespace EchoEdge.App.Battle
         }
 
         /// <summary>
+        /// トラップによるプレイヤーへのダメージを反映する。防御力・防御行動・敵攻撃のガードでは軽減しない。
+        /// 敵の攻撃と同じく、ピンチ状態でなければ致死ダメージを受けてもHPを1残す（食いしばり）。
+        /// プレイヤーの位置にダメージテキストを出す。
+        /// </summary>
+        /// <param name="amount">ダメージ量</param>
+        public async static UniTask<(int damage, bool isDeath)> PlayerTrapDamage(int amount)
+        {
+            if (_isPlayerDeathStarted)
+            {
+                return (0, true);
+            }
+
+            if (_playerStatus == null)
+            {
+                return (0, false);
+            }
+
+            var isPinchBeforeDamage = BattleBgmController.IsPinch((float)_playerStatus.HP / _playerStatus.MaxHP);
+            var result = await _playerStatus.DamageIgnoringDefend(amount, !isPinchBeforeDamage);
+
+            BattleBgmController.UpdatePinch((float)_playerStatus.HP / _playerStatus.MaxHP);
+            PlayerStatusPresenter.Instance.SetPlayerHP(_playerStatus.HP, _playerStatus.MaxHP);
+            AudioManager.Instance.PlaySe(BattleSeType.HeavyDamage);
+
+            if (result.damage > 0 && UIPresenter.Instance != null && PlayerController.Instance != null)
+            {
+                UIPresenter.Instance.AppearDamageText($"{result.damage}", PlayerController.Instance.transform.position).Forget();
+            }
+
+            if (result.isDeath)
+            {
+                await StartPlayerDeathSequenceAsync();
+            }
+
+            return result;
+        }
+
+        /// <summary>
         /// 敵の攻撃を完全に防御したときの演出
         /// </summary>
         private static void PlayPerfectGuard()

@@ -17,7 +17,7 @@ namespace EchoEdge.Infra.Map
 {
     /// <summary>
     /// ステージ（ウェーブ）構築用 CSV を割り当てて、盤面を byte の2次元配列として確認・編集するツール。
-    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵 / 4: ワープホール / 5: リエイムパッド）、下段は選んだマスの詳細。
+    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵 / 4: ワープホール / 5: リエイムパッド / 6: トラップ）、下段は選んだマスの詳細。
     /// 盤面の上の「←」「→」で、エネミーフェーズごとのユニットの移動をシミュレーションできる（バフは考慮しない）。
     /// </summary>
     public class StageEditorWindow : EditorWindow
@@ -33,6 +33,7 @@ namespace EchoEdge.Infra.Map
             Enemy = 3,
             WarpHole = 4,
             ReAimPad = 5,
+            Trap = 6,
         }
 
         /// <summary>
@@ -48,6 +49,7 @@ namespace EchoEdge.Infra.Map
             public int level;
             public int angle;
             public int pairId;
+            public TrapKinds trapKind;
             public List<EnemyActionKinds> actions = new();
         }
 
@@ -75,7 +77,12 @@ namespace EchoEdge.Infra.Map
         // StageClearConditionType の値の順
         private static readonly string[] ClearConditionLabels = { "0: 全滅", "1: 耐久", "2: 連続撃破", "3: ボス撃破" };
 
-        private static readonly string[] CellKindLabels = { "0: 空", "1: 通常の壁", "2: スロープの壁", "3: 敵", "4: ワープホール", "5: リエイムパッド" };
+        private static readonly string[] CellKindLabels = { "0: 空", "1: 通常の壁", "2: スロープの壁", "3: 敵", "4: ワープホール", "5: リエイムパッド", "6: トラップ" };
+
+        private static readonly Dictionary<TrapKinds, string> TrapNames = new()
+        {
+            { TrapKinds.Laser, "レーザー" },
+        };
 
         private static readonly string[] ActionLabels = { "攻撃 (Attack)", "スキル (Skill)", "なにもしない (None)" };
 
@@ -99,6 +106,7 @@ namespace EchoEdge.Infra.Map
         private static readonly Color EnemyColor = new(0.75f, 0.30f, 0.28f);
         private static readonly Color WarpHoleColor = new(0.55f, 0.32f, 0.85f);
         private static readonly Color ReAimPadColor = new(0.18f, 0.62f, 0.55f);
+        private static readonly Color TrapColor = new(0.85f, 0.45f, 0.12f);
         private static readonly Color SelectedColor = new(1f, 0.85f, 0.2f);
         private static readonly Color MovedFromColor = new(0.75f, 0.30f, 0.28f, 0.35f);
         private static readonly Color MismatchColor = new(1f, 0.5f, 0.1f);
@@ -228,6 +236,7 @@ namespace EchoEdge.Infra.Map
                     level = data.level,
                     angle = StageLayoutLoader.GetSlopeAngle(data.slopeDirection),
                     pairId = data.pairId,
+                    trapKind = data.trapKind,
                     actions = new List<EnemyActionKinds>(data.actions),
                 });
             }
@@ -266,6 +275,9 @@ namespace EchoEdge.Infra.Map
                         break;
                     case StageObjectKind.ReAimPad:
                         builder.Append($"ReAimPad, {placement.h}, {placement.w}");
+                        break;
+                    case StageObjectKind.Trap:
+                        builder.Append($"Trap, {placement.h}, {placement.w}, {placement.trapKind}");
                         break;
                     case StageObjectKind.Unit:
                         builder.Append($"Unit, {placement.h}, {placement.w}, {placement.enemyKind}");
@@ -751,6 +763,9 @@ namespace EchoEdge.Infra.Map
                     case StageObjectKind.ReAimPad:
                         kind = CellKind.ReAimPad;
                         break;
+                    case StageObjectKind.Trap:
+                        kind = CellKind.Trap;
+                        break;
                     case StageObjectKind.Unit when !placement.enemyKind.IsOffBoard():
                         kind = CellKind.Enemy;
                         size = GetSize(placement.enemyKind);
@@ -925,6 +940,7 @@ namespace EchoEdge.Infra.Map
                 CellKind.Enemy => EnemyColor,
                 CellKind.WarpHole => WarpHoleColor,
                 CellKind.ReAimPad => ReAimPadColor,
+                CellKind.Trap => TrapColor,
                 _ => EmptyColor,
             });
 
@@ -953,6 +969,7 @@ namespace EchoEdge.Infra.Map
             {
                 CellKind.SlopeWall when owner != null => $"{owner.angle}°",
                 CellKind.WarpHole when owner != null => $"ペア{owner.pairId}",
+                CellKind.Trap when owner != null => GetTrapLabel(owner.trapKind),
                 CellKind.Enemy when owner != null && GetPosition(owner) == (h, w) => GetShortEnemyLabel(owner),
                 _ => string.Empty,
             };
@@ -1056,6 +1073,9 @@ namespace EchoEdge.Infra.Map
                     case StageObjectKind.ReAimPad:
                         EditorGUILayout.HelpBox("一閃が触れるとパッドの中心で止まり、そこから向きを選び直せます（残りの反射回数はそのまま）。", MessageType.None);
                         break;
+                    case StageObjectKind.Trap:
+                        DrawTrapFields(target);
+                        break;
                     case StageObjectKind.Unit:
                         DrawEnemyFields(target);
                         break;
@@ -1119,6 +1139,31 @@ namespace EchoEdge.Infra.Map
                 placement.angle = StageLayoutLoader.SlopeAngles[newIndex];
                 MarkDirty();
             }
+        }
+
+        private static string GetTrapLabel(TrapKinds kind)
+        {
+            return TrapNames.TryGetValue(kind, out var name) ? name : kind.ToString();
+        }
+
+        private void DrawTrapFields(Placement placement)
+        {
+            var kinds = StageLayoutLoader.SelectableTrapKinds;
+            var labels = kinds.Select(k => $"{GetTrapLabel(k)} ({k})").ToArray();
+            var index = Array.IndexOf(kinds, placement.trapKind);
+            var newIndex = EditorGUILayout.Popup("種類", Math.Max(0, index), labels);
+            if (newIndex != index && newIndex >= 0 && newIndex < kinds.Length)
+            {
+                placement.trapKind = kinds[newIndex];
+                MarkDirty();
+            }
+
+            var help = placement.trapKind switch
+            {
+                TrapKinds.Laser => "触れた対象（一閃中のプレイヤー・移動でこのマスに入った敵）に、対象の最大HPの20%のダメージを与えます。",
+                _ => string.Empty,
+            };
+            if (help.Length > 0) EditorGUILayout.HelpBox(help, MessageType.None);
         }
 
         private void DrawWarpHoleFields(Placement placement)
@@ -1316,6 +1361,7 @@ namespace EchoEdge.Infra.Map
                 StageObjectKind.SlopeWall => CellKind.SlopeWall,
                 StageObjectKind.WarpHole => CellKind.WarpHole,
                 StageObjectKind.ReAimPad => CellKind.ReAimPad,
+                StageObjectKind.Trap => CellKind.Trap,
                 _ => CellKind.Enemy,
             };
         }
@@ -1397,6 +1443,7 @@ namespace EchoEdge.Infra.Map
                 CellKind.SlopeWall => new Placement { kind = StageObjectKind.SlopeWall, h = h, w = w, enemyKind = EnemyKinds.Invalid, angle = StageLayoutLoader.SlopeAngles[0] },
                 CellKind.Enemy => new Placement { kind = StageObjectKind.Unit, h = h, w = w, enemyKind = EnemyKinds.Skya },
                 CellKind.ReAimPad => new Placement { kind = StageObjectKind.ReAimPad, h = h, w = w, enemyKind = EnemyKinds.Invalid },
+                CellKind.Trap => new Placement { kind = StageObjectKind.Trap, h = h, w = w, enemyKind = EnemyKinds.Invalid, trapKind = StageLayoutLoader.SelectableTrapKinds[0] },
                 CellKind.WarpHole => new Placement { kind = StageObjectKind.WarpHole, h = h, w = w, enemyKind = EnemyKinds.Invalid, pairId = SuggestWarpHolePairId() },
                 _ => null,
             };
