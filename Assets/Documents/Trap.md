@@ -12,7 +12,7 @@
 | `LaserTrapEffect` | レーザーの効果。最大HP×20%（切り捨て・最低1）を防御力無視で与える |
 | `TrapKinds` / `TrapEffectSelector` | 種類の列挙と、種類→効果の選択（`UnitActionSelector` と同じ形） |
 | `Trap` | トラップ本体（マス・種類・効果）。`Activate` で効果と発動演出を行う |
-| `TrapView`（Presenter/Battle/Trap） | 見た目・当たり判定・発動演出（パーティクル・SE） |
+| `TrapView`（Presenter/Battle/Trap） | 見た目・当たり判定・発動演出（VFX・SE・ヒットストップ） |
 | `TrapManager` | CSV の配置どおりにトラップを置き、マス・コライダーからトラップを探す |
 
 新しいトラップを足すときは、`TrapKinds` の末尾に値を追加 → `ITrapEffect` を実装したクラスを作る → `TrapEffectSelector` に追加 → プレハブを作って `TrapManager` に登録、の順です。
@@ -43,11 +43,13 @@ Trap, 縦, 横, 種類
 | フィールド | 割り当てるもの |
 |---|---|
 | Colliders | 2. のコライダー（ここに入れたものだけがトラップの判定になります） |
-| Activate Particle | 発動したときに再生するパーティクル（子に置く。未設定なら出さない） |
+| Activate Vfx | 発動したときに再生する VFX（Visual Effect。子に置く。未設定なら出さない） |
+| Activate Vfx Event Name | 発動したときに VFX に送るイベント名（既定 `OnPlay`。VFX Graph で Spawn に繋いだイベント） |
 | Activate Se | 発動したときに鳴らす SE の AudioClip（未設定なら鳴らさない） |
 | Hit Stop Duration | 発動したときのヒットストップの長さ（実時間の秒、既定 0.15）。0 でヒットストップしない |
 | Hit Stop Time Scale | ヒットストップ中の TimeScale（既定 0.05。小さいほど止まって見える） |
 
+   - VFX は、置いた直後（ウェーブ開始時）に勝手に再生されないよう、Visual Effect の **Initial Event Name を空** にしてください。常に出しておくレーザーの見た目とは別の Visual Effect にするのがおすすめです（発動時に `OnPlay` を送るので、常時表示の VFX に割り当てると再生し直されます）。
 4. MainGame シーンに空の GameObject を作り、`TrapManager` を付けて、**Prefabs** に「Kind: Laser / Prefab: 1. のプレハブ」を追加する。
    - **シーンに置かないとトラップは置かれません**（CSV に書いてあれば Console に警告が出ます）。
    - プレハブ未設定の種類は、見た目と当たり判定が置かれません（Console に警告。敵の移動では発動します）。

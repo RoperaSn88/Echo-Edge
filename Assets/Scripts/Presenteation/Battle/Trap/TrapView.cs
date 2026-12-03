@@ -1,6 +1,7 @@
 using System;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.VFX;
 
 using EchoEdge.Domain.Battle;
 using EchoEdge.Infra.Audio;
@@ -24,9 +25,14 @@ namespace EchoEdge.Presenter.Battle
         [SerializeField]
         private Collider[] _colliders;
 
-        [Tooltip("発動したときに再生するパーティクル（子に置く）。未設定なら出さない")]
+        [Tooltip("発動したときに再生する VFX（Visual Effect。子に置く）。未設定なら出さない。" +
+                 "置いた直後に再生されないよう、Visual Effect の Initial Event Name は空にしておく")]
         [SerializeField]
-        private ParticleSystem _activateParticle;
+        private VisualEffect _activateVfx;
+
+        [Tooltip("発動したときに VFX に送るイベント名（VFX Graph の Spawn に繋いだイベント。既定は OnPlay）")]
+        [SerializeField]
+        private string _activateVfxEventName = "OnPlay";
 
         [Tooltip("発動したときに鳴らす SE。未設定なら鳴らさない")]
         [SerializeField]
@@ -85,10 +91,11 @@ namespace EchoEdge.Presenter.Battle
         /// <inheritdoc/>
         public void PlayActivate()
         {
-            if (_activateParticle != null)
+            if (_activateVfx != null)
             {
-                _activateParticle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-                _activateParticle.Play(true);
+                if (!_activateVfx.gameObject.activeSelf) _activateVfx.gameObject.SetActive(true);
+                if (string.IsNullOrEmpty(_activateVfxEventName)) _activateVfx.Play();
+                else _activateVfx.SendEvent(_activateVfxEventName);
             }
 
             if (_activateSe != null && AudioManager.Instance != null)
