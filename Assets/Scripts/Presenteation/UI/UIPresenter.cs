@@ -181,7 +181,20 @@ namespace EchoEdge.Presenter.UI
             _fadePanel.gameObject.SetActive(true);
             await _fadePanel.DOFade(1f, duration).SetUpdate(true).ToUniTask();
         }
-        
+
+        /// <summary>
+        /// パネルを瞬時に真っ黒（不透明）にする。実行中のフェードは止める。
+        /// </summary>
+        public void ShowFadePanelImmediately()
+        {
+            if (_fadePanel == null) throw new InvalidOperationException("_fadePanel が設定されていません。インスペクターで割り当ててください。");
+            _fadePanel.DOKill();
+            var c = _fadePanel.color;
+            c.a = 1f;
+            _fadePanel.color = c;
+            _fadePanel.gameObject.SetActive(true);
+        }
+
         private void OnDestroy()
         {
             if (Instance == this)

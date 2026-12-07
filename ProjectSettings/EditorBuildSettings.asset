@@ -29,6 +29,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/End.unity
     guid: b88bc1a1df09dc741a4d1ba86037f5d5
+  - enabled: 1
+    path: Assets/Scenes/camera.unity
+    guid: 33a8e5ee53b15b241ab7645581462622
   m_configObjects:
     com.unity.addressableassets: {fileID: 11400000, guid: a3bff474757dfda41b9e550b47828bba, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

@@ -14,6 +14,7 @@ using EchoEdge.Infra.Audio;
 using EchoEdge.Infra.Camera;
 using EchoEdge.Presenter.Player;
 using EchoEdge.Presenter.UI;
+using EchoEdge.Presenter.Cutscene;
 
 namespace EchoEdge.App.Battle
 {
@@ -138,9 +139,6 @@ namespace EchoEdge.App.Battle
             await UIPresenter.Instance.FadeInAsync(0.01f);
             var reward = GameReward.ApplyStageClearReward();
             Time.timeScale = 0.0f;
-            
-            // 5. カメラを揺らす
-            CameraManager.Instance.StartCameraShake();
             await GameClearRewardPresenter.Instance.ShowAsync(reward.level, reward.gainedExperience, reward.currentExperience);
 
             // 6. 「続ける」「休む」の選択を待つ（最終ステージ・ボスステージでは「続ける」を出さない）
@@ -148,7 +146,6 @@ namespace EchoEdge.App.Battle
 
             // 選択時: カメラをもとの位置に戻して揺らすのをやめる
             CameraManager.Instance.StopCameraShake();
-            var t1 = UIPresenter.Instance.FadeOutAsync(0.5f);
             var t2 = GameClearRewardPresenter.Instance.CloseAsync();
             var t3 = AudioManager.Instance != null
                 ? AudioManager.Instance.FadeBGMAsync(0.5f, CancellationToken.None)
@@ -159,26 +156,36 @@ namespace EchoEdge.App.Battle
             var t5 = GameClearChoicePresenter.Instance != null
                 ? GameClearChoicePresenter.Instance.CloseAsync()
                 : UniTask.CompletedTask;
-
-            await UniTask.WhenAll(t1, t2, t3, t4, t5);
-
-            Time.timeScale = 1.0f;
-
-            EnhancementManager.AddStone(1);
-
-            // 戻り値が true のときは Scenario シーンがロード済みなので、呼び出し側で必ずアンロードする
-            // （スキップ・通常終了どちらの経路でも Scenario シーンは残るため）。
-            // 再生要否は SelectManager が起動時に登録した設定を静的に参照して判定する
-            // （この時点で Preparing シーンはアンロード済みのため、インスタンス参照は使えない）。
+            
             var scenarioLoaded = false;
             if (StageScenarioPlayback.ShouldPlayScenario(StageData.Level))
             {
-                scenarioLoaded = await ScenarioStageLoader.PlayCurrentAfterStageScenarioAsync();
+                scenarioLoaded = await PlayScenarioWithNormalTimeScaleAsync(ScenarioStageLoader.PlayCurrentAfterStageScenarioAsync);
             }
+
+            await UniTask.WhenAll(t2, t3, t4, t5);
+            
+            EnhancementManager.AddStone(1);
+
+            // 初めのカットはここで開始する。続きの CutMovingAction は、初めのカットが終わって
+            // SplitHandle を受け取ってから呼ぶ（先に呼ぶと null を渡すことになり何もせず終わる）
+            // スクショが貼り付けられたら、裏の MainGame のパネルを真っ黒にする
+            // （背景がフェードしたとき、切れた画面の後ろが黒く見えるようにする）
+            var firstCutTask = ScreenSplitCutscene.FirstCutAction(CutsceneCanvasScene.System, CancellationToken.None,
+                () =>
+                {
+                    if (UIPresenter.Instance != null) UIPresenter.Instance.ShowFadePanelImmediately();
+                });
+            ScreenSplitCutscene.SplitHandle handle;
 
             if (choice == GameClearChoice.Continue)
             {
-                await PrepareNextStageAsync(scenarioLoaded);
+                // 次ステージの開始前シナリオと、初めのカットを同時に進める
+                bool beforeScenarioLoaded;
+                (beforeScenarioLoaded, handle) = await UniTask.WhenAll(PlayNextStageScenarioAsync(scenarioLoaded), firstCutTask);
+                Time.timeScale = 1.0f;
+                
+                await UniTask.WhenAll(ReloadMainGameAsync(beforeScenarioLoaded), ScreenSplitCutscene.CutMovingAction(handle, CancellationToken.None));
                 return;
             }
 
@@ -196,11 +203,13 @@ namespace EchoEdge.App.Battle
             }
 
             // 7. MainGameをアンロードし、Preparingシーンを読み込む
-            await SceneLoader.AdditiveLoadAsync(GameScene.Preparing);
+            (_, handle) = await UniTask.WhenAll(SceneLoader.AdditiveLoadAsync(GameScene.Preparing).AsAsyncUnitUniTask(), firstCutTask);
+            Time.timeScale = 1.0f;
             if (scenarioLoaded)
             {
                 SceneLoader.Unload(GameScene.Scenario);
             }
+            await ScreenSplitCutscene.CutMovingAction(handle, CancellationToken.None);
             SceneLoader.Unload(GameScene.MainGame);
         }
 
@@ -227,10 +236,12 @@ namespace EchoEdge.App.Battle
         }
 
         /// <summary>
-        /// 「続ける」を選んだとき: ステージナンバーを+1し、次ステージの開始前シナリオを再生してから
-        /// MainGame シーンを読み込み直す。
+        /// 「続ける」を選んだとき: ステージナンバーを+1し、次ステージの開始前シナリオをロード・再生する。
+        /// MainGame シーンの読み込み直しは <see cref="ReloadMainGameAsync"/> で別に行う。
         /// </summary>
-        private static async UniTask PrepareNextStageAsync(bool afterScenarioLoaded)
+        /// <param name="afterScenarioLoaded">クリア後シナリオの Scenario シーンがロードされたままか</param>
+        /// <returns>開始前シナリオの Scenario シーンをロードしたか（<see cref="ReloadMainGameAsync"/> に渡す）</returns>
+        private static async UniTask<bool> PlayNextStageScenarioAsync(bool afterScenarioLoaded)
         {
             // クリア済み登録（RegisterStageCleared）で次のステージは解禁済みなので、ここで +1 できる
             StageData.IncrementLevel();
@@ -244,15 +255,29 @@ namespace EchoEdge.App.Battle
             var beforeScenarioLoaded = false;
             if (StageScenarioPlayback.ShouldPlayScenario(StageData.Level))
             {
-                beforeScenarioLoaded = await ScenarioStageLoader.PlayCurrentBeforeStageScenarioAsync();
+                beforeScenarioLoaded = await PlayScenarioWithNormalTimeScaleAsync(ScenarioStageLoader.PlayCurrentBeforeStageScenarioAsync);
             }
 
-            // シーンの入れ替えは待たずに走らせる。
-            // この演出は敵撃破・ターン終了の処理から await されており、戻った後も実行中のフェーズ
-            // （攻撃の残り、エネミーフェーズのターン表示など）がシーン内のオブジェクトや
-            // static な Instance を触る。先に呼び出し元を戻し、旧 PhaseManager のループが
-            // （IsGameClearSequenceRunning により）抜けきるのを待ってから入れ替える。
-            ReloadMainGameAsync(beforeScenarioLoaded).Forget();
+            return beforeScenarioLoaded;
+        }
+
+        /// <summary>
+        /// シナリオの再生中だけ Time.timeScale を 1 にし、終わったら（例外時も）元の値に戻す。
+        /// クリア演出中は timeScale を 0 にしているので、そのままだとシナリオ側の時間で動く処理が止まる。
+        /// </summary>
+        /// <param name="playScenario">シナリオをロード・再生する処理。戻り値は Scenario シーンをロードしたか</param>
+        private static async UniTask<bool> PlayScenarioWithNormalTimeScaleAsync(Func<UniTask<bool>> playScenario)
+        {
+            var previousTimeScale = Time.timeScale;
+            Time.timeScale = 1.0f;
+            try
+            {
+                return await playScenario();
+            }
+            finally
+            {
+                Time.timeScale = previousTimeScale;
+            }
         }
 
         /// <summary>
