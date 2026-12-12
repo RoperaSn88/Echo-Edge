@@ -90,7 +90,7 @@ namespace EchoEdge.Infra.Map
 
                 if (!Enum.TryParse(cols[0].Trim(), true, out StageObjectKind objectKind))
                 {
-                    Debug.LogWarning($"StageLayout.csv の {i + 1} 行目の objectKind が不正です: {cols[0]}。有効値: Wall, Unit, SlopeWall, WarpHole, ReAimPad");
+                    Debug.LogWarning($"StageLayout.csv の {i + 1} 行目の objectKind が不正です: {cols[0]}。有効値: Wall, Unit, SlopeWall, WarpHole, ReAimPad, Trap");
                     continue;
                 }
 
@@ -191,10 +191,42 @@ namespace EchoEdge.Infra.Map
                     placement.pairId = pairId;
                 }
 
+                if (objectKind == StageObjectKind.Trap)
+                {
+                    if (cols.Length < 4 || !TryParseTrapKind(cols[3], out var trapKind))
+                    {
+                        occupied.Remove((height, width));
+                        Debug.LogWarning($"StageLayout.csv の {i + 1} 行目のトラップの種類が不正です（4列目に {string.Join(", ", TrapKindNames)} のどれかを書いてください）: {lines[i]}");
+                        continue;
+                    }
+
+                    placement.trapKind = trapKind;
+                }
+
                 placements.Add(placement);
             }
 
             return placements;
+        }
+
+        /// <summary>
+        /// CSV に書けるトラップの種類（Invalid 以外）
+        /// </summary>
+        public static readonly TrapKinds[] SelectableTrapKinds =
+            Array.FindAll((TrapKinds[])Enum.GetValues(typeof(TrapKinds)), k => k != TrapKinds.Invalid);
+
+        private static readonly string[] TrapKindNames = Array.ConvertAll(SelectableTrapKinds, k => k.ToString());
+
+        /// <summary>
+        /// CSV のトラップの種類（Laser など。大文字小文字は区別しない）を読み取ります。数値や Invalid は受け付けません。
+        /// </summary>
+        public static bool TryParseTrapKind(string text, out TrapKinds kind)
+        {
+            kind = TrapKinds.Invalid;
+            var trimmed = text?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || char.IsDigit(trimmed[0]) || trimmed[0] == '-') return false;
+            if (!Enum.TryParse(trimmed, true, out kind) || !Enum.IsDefined(typeof(TrapKinds), kind)) return false;
+            return kind != TrapKinds.Invalid;
         }
 
         /// <summary>
