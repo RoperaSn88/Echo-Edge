@@ -14,6 +14,219 @@ Notion「2. モジュール」「2.1. モジュール一覧」の源核とモジ
 | 所持しているモジュール1個 | `OwnedModule`（個体IDで区別。同じモジュールを複数持てる） |
 | 源核の画面 | `OriginCoreScreen` |
 
+## クラス図
+
+```mermaid
+classDiagram
+
+    namespace Domain {
+        class CoreCell {
+            <<struct>>
+            +int X
+            +int Y
+        }
+        class ModuleRotation {
+            <<enum>>
+            Deg0
+            Deg90
+            Deg180
+            Deg270
+        }
+        class ModuleShape {
+            +IReadOnlyList~CoreCell~ Cells
+            +int CellCount
+            +GetCells(rotation) IReadOnlyList~CoreCell~
+            +GetPivot(rotation) CoreCell
+            +GetOccupiedCells(origin, rotation)
+        }
+        class ModuleEffect {
+            <<struct>>
+            +ModuleStatKind Kind
+            +int Value
+        }
+        class ModuleStatKind {
+            <<enum>>
+            MaxHP
+            Attack
+            ReflectCount
+            HealCount
+            EnergyGainPercent
+            StartEnergy
+            DefendReductionPercent
+        }
+        class ModuleDefinition {
+            +string Id
+            +string Name
+            +string Kind
+            +ModuleCategory Category
+            +ModuleSize Size
+            +ModuleShape Shape
+            +IReadOnlyList~ModuleEffect~ Effects
+            +bool IsUnique
+        }
+        class OwnedModule {
+            +int InstanceId
+            +string DefinitionId
+            +bool IsNew
+            +ClearNew()
+        }
+        class ModulePlacement {
+            <<struct>>
+            +int InstanceId
+            +CoreCell Origin
+            +ModuleRotation Rotation
+        }
+        class PlacedModule {
+            +ModuleDefinition Definition
+            +ModulePlacement Placement
+            +IReadOnlyList~CoreCell~ Cells
+        }
+        class OriginCoreBoard {
+            +int Width = 8
+            +int Height = 5
+            +int UsedCellCount
+            +event Changed
+            +CanPlace(definition, placement) PlacementResult
+            +TryPlace(definition, placement) PlacementResult
+            +Remove(instanceId) bool
+            +Clear()
+            +TryGetAt(cell, out placed) bool
+            +GetNeighbors(instanceId)
+            +GetSameKindEdges()
+        }
+        class PlacementResult {
+            <<enum>>
+            Ok
+            OutOfBounds
+            Overlap
+            UniqueLimit
+        }
+        class IAdjacencyBonusRule {
+            <<interface>>
+            +GetMultiplier(module, board) float
+        }
+        class NoAdjacencyBonusRule
+        class OriginCoreBonus {
+            +Get(kind) int
+            +Calculate(board, rule)$ OriginCoreBonus
+        }
+        class IModuleMasterRepository {
+            <<interface>>
+            +TryGet(moduleId, out definition) bool
+            +IReadOnlyList~ModuleDefinition~ All
+        }
+        class IOriginCoreRepository {
+            <<interface>>
+            +Load() OriginCoreSnapshot
+            +Save(snapshot)
+        }
+        class OriginCoreSnapshot {
+            +List~OwnedModule~ Modules
+            +List~ModulePlacement~ Placements
+            +int NextInstanceId
+        }
+    }
+
+    namespace App {
+        class OriginCoreState {
+            +OriginCoreBoard Board
+            +IReadOnlyList~OwnedModule~ Modules
+            +IAdjacencyBonusRule AdjacencyRule
+            +bool HasNewModules
+            +Load()
+            +Save()
+            +Grant(moduleIds) IReadOnlyList~OwnedModule~
+            +FindDefinition(instanceId) ModuleDefinition
+            +ClearNew(instanceId)
+            +ClearAllNew()
+            +CalculateBonus() OriginCoreBonus
+        }
+        class OriginCoreManager {
+            <<static>>
+            +OriginCoreState State
+            +OriginCoreBonus CurrentBonus
+            +Initialize(master, repository, rule)
+            +ResetToDefault()
+            +ShouldOpenScreenAfterStageClear(hasNextStage) bool
+        }
+        class OriginCoreScreen {
+            +OriginCoreScreenMode Mode
+            +OriginCoreBonus BonusAtOpen
+            +int? HeldInstanceId
+            +ModuleRotation HeldRotation
+            +Grab(instanceId) bool
+            +GrabAt(cell) bool
+            +RotateHeld(clockwise)
+            +GetPreview(cursor) PlacementPreview?
+            +TryPlaceHeld(cursor) PlacementResult
+            +CalculatePreviewBonus(cursor) OriginCoreBonus
+            +ReturnHeld()
+            +RemoveAt(cell) bool
+            +RemoveAll()
+            +Confirm()
+            +event Confirmed
+        }
+        class OriginCoreScreenMode {
+            <<enum>>
+            AfterStageClear
+            FromEnhancement
+        }
+        class PlacementPreview {
+            <<struct>>
+            +IReadOnlyList~CoreCell~ Cells
+            +PlacementResult Result
+        }
+    }
+
+    namespace Infra {
+        class ModuleDefinitionAsset {
+            <<ScriptableObject>>
+            +ToDefinition() ModuleDefinition
+        }
+        class ModuleMasterDataAsset {
+            <<ScriptableObject>>
+            +GetIcon(moduleId) Sprite
+        }
+        class OriginCoreSaveManager {
+            +Load() OriginCoreSnapshot
+            +Save(snapshot)
+            +DeleteAllSavedData()$
+        }
+    }
+
+    ModuleDefinition *-- ModuleShape
+    ModuleDefinition *-- "*" ModuleEffect
+    ModuleEffect --> ModuleStatKind
+    ModuleShape ..> ModuleRotation
+    ModulePlacement --> CoreCell
+    ModulePlacement --> ModuleRotation
+    PlacedModule --> ModuleDefinition
+    PlacedModule --> ModulePlacement
+    OriginCoreBoard o-- "*" PlacedModule
+    OriginCoreBoard ..> PlacementResult
+    OriginCoreBonus ..> OriginCoreBoard
+    OriginCoreBonus ..> IAdjacencyBonusRule
+    NoAdjacencyBonusRule ..|> IAdjacencyBonusRule
+    OwnedModule ..> ModuleDefinition : DefinitionId
+    OriginCoreSnapshot o-- OwnedModule
+    OriginCoreSnapshot o-- ModulePlacement
+
+    OriginCoreState *-- OriginCoreBoard
+    OriginCoreState o-- "*" OwnedModule
+    OriginCoreState --> IModuleMasterRepository
+    OriginCoreState --> IOriginCoreRepository
+    OriginCoreState --> IAdjacencyBonusRule
+    OriginCoreManager --> OriginCoreState
+    OriginCoreScreen --> OriginCoreState
+    OriginCoreScreen --> OriginCoreScreenMode
+    OriginCoreScreen ..> PlacementPreview
+
+    ModuleMasterDataAsset ..|> IModuleMasterRepository
+    ModuleMasterDataAsset o-- "*" ModuleDefinitionAsset
+    ModuleDefinitionAsset ..> ModuleDefinition : creates
+    OriginCoreSaveManager ..|> IOriginCoreRepository
+```
+
 ## クラス
 
 ### Domain（`Assets/Scripts/Domain/OriginCore`、`EchoEdge.Domain.OriginCore`）
