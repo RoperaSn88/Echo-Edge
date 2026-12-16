@@ -1,8 +1,10 @@
-﻿using EchoEdge.App.PlayerData;
+﻿using EchoEdge.App.OriginCore;
+using EchoEdge.App.PlayerData;
 using EchoEdge.App.Preparing;
 using EchoEdge.Domain.Preparing;
 using EchoEdge.Infra.Audio;
 using EchoEdge.Infra.Battle;
+using EchoEdge.Infra.OriginCore;
 using EchoEdge.Infra.Preparing;
 using EchoEdge.Infra.Scenario;
 using EchoEdge.Infra.Tutorial;
@@ -21,6 +23,7 @@ namespace EchoEdge.Domain.Battle
             StageProgressSaveManager.DeleteAllSavedData();
             TutorialSaveManager.DeleteAllSavedData();
             PrologueSaveManager.DeleteAllSavedData();
+            OriginCoreSaveManager.DeleteAllSavedData();
             PlayerPrefs.DeleteAll();
             PlayerPrefs.Save();
 
@@ -30,6 +33,7 @@ namespace EchoEdge.Domain.Battle
             StageData.ResetToDefault();
             PlayerSwordParameterHolder.ResetToDefault();
             EnhancementManager.ResetToDefault();
+            OriginCoreManager.ResetToDefault();
             SelectManager.ResetTitleCall();
 
             SceneManager.LoadScene(0);
