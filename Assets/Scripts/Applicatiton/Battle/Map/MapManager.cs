@@ -24,14 +24,24 @@ namespace EchoEdge.App.Battle
         public const int MapHeight = 9;
 
         /// <summary>
-        /// マップの横
+        /// マップの横の既定値（CSV に横マス数が無いとき）。シーンの右壁・カメラもこの幅を基準に置いてある
         /// </summary>
-        public const int MapWidth = 16;
+        public const int DefaultMapWidth = 16;
+
+        /// <summary>
+        /// CSV で指定できる横マス数の下限
+        /// </summary>
+        public const int MinMapWidth = 8;
+
+        /// <summary>
+        /// CSV で指定できる横マス数の上限。シーンの床・奥と手前の壁はこの幅まで敷いておく
+        /// </summary>
+        public const int MaxMapWidth = 24;
 
         /// <summary>
         /// マップ全体
         /// </summary>
-        private IUnit[,] _mapGrid = new IUnit[MapHeight, MapWidth];
+        private IUnit[,] _mapGrid = new IUnit[MapHeight, DefaultMapWidth];
         private readonly Dictionary<IUnit, (int h, int w)> _unitPositions = new();
 
         /// <summary>
@@ -39,6 +49,12 @@ namespace EchoEdge.App.Battle
         /// マスは占有しないが、ターンの行動は行う。
         /// </summary>
         private readonly List<IUnit> _offBoardUnits = new();
+
+        /// <summary>
+        /// 床ギミック（ワープホール・リエイムパッド）とトラップがあるマス。これらはマスを占有しない（敵は通過できる）が、
+        /// エナジーウォールの設置・ビルダーの壁・シーカーの召喚はできない。
+        /// </summary>
+        private readonly HashSet<(int h, int w)> _floorGimmickCells = new();
 
         /// <summary>
         /// マップ配置のベースとなるオブジェクトのTransform
@@ -57,7 +73,11 @@ namespace EchoEdge.App.Battle
         }
 
         public int Height => MapHeight;
-        public int Width => MapWidth;
+
+        /// <summary>
+        /// マップの横。ウェーブの CSV を読み込むたびに変わる
+        /// </summary>
+        public int Width { get; private set; } = DefaultMapWidth;
 
         public void Start()
         {
@@ -66,13 +86,16 @@ namespace EchoEdge.App.Battle
 
         public async UniTask BuildStageFromCsv()
         {
+            // 幅を確定してから、盤面・右壁・カメラをその幅に合わせる
+            Width = StageLayoutLoader.GetMapWidth(WaveManager.CurrentWaveCsv);
             ResetMap();
+            ApplyWidthToStageFrame();
             BuildingManager.Instance?.ResetWalls();
 
             var clearCondition = StageLayoutLoader.GetClearCondition(WaveManager.CurrentWaveCsv);
             GameClearManager.SetStageClearConditionType(clearCondition.conditionType);
 
-            var placements = StageLayoutLoader.GetPlacements(WaveManager.CurrentWaveCsv, MapHeight, MapWidth);
+            var placements = StageLayoutLoader.GetPlacements(WaveManager.CurrentWaveCsv, MapHeight, Width);
             var initialEnemyCount = 0;
             await UniTask.WaitUntil(() => BuildingManager.Instance != null);
             await UniTask.WaitUntil(() => UnitSpawner.Instance != null);
@@ -95,6 +118,12 @@ namespace EchoEdge.App.Battle
                     continue;
                 }
 
+                if (placement.objectKind.IsFloorGimmick() || placement.objectKind == StageObjectKind.Trap)
+                {
+                    _floorGimmickCells.Add((placement.height, placement.width));
+                    continue;
+                }
+
                 if (placement.objectKind == StageObjectKind.Unit)
                 {
                     // 倒す対象ではないエネミー（『シーカー』など）は全滅条件の敵数に数えない
@@ -109,11 +138,46 @@ namespace EchoEdge.App.Battle
                 }
             }
 
+            // 床ギミック（ワープホール・リエイムパッド）の見た目と当たり判定を置く
+            if (FloorGimmickManager.Instance != null)
+            {
+                FloorGimmickManager.Instance.Build(placements.Where(p => p.objectKind.IsFloorGimmick()), GetBasePos());
+            }
+            else if (placements.Any(p => p.objectKind.IsFloorGimmick()))
+            {
+                Debug.LogWarning("FloorGimmickManager がシーンに配置されていないため、床ギミック（ワープホール・リエイムパッド）を置けません");
+            }
+
+            // トラップの本体・見た目・当たり判定を置く
+            if (TrapManager.Instance != null)
+            {
+                TrapManager.Instance.Build(placements.Where(p => p.objectKind == StageObjectKind.Trap), GetBasePos());
+            }
+            else if (placements.Any(p => p.objectKind == StageObjectKind.Trap))
+            {
+                Debug.LogWarning("TrapManager がシーンに配置されていないため、トラップを置けません");
+            }
+
             // 敵撃破数以外の値（耐久ターン数、連続撃破数、ボスの敵ID）を必要とする条件はCSVの値を使う
             var needsConditionValueFromCsv = clearCondition.conditionType == StageClearConditionType.Endurance
                 || clearCondition.conditionType == StageClearConditionType.DefeatInARow
                 || clearCondition.conditionType == StageClearConditionType.DefeatBoss;
             GameClearManager.Initialize(needsConditionValueFromCsv ? clearCondition.conditionValue : initialEnemyCount);
+        }
+
+        /// <summary>
+        /// 右壁とカメラを今の横マス数に合わせる
+        /// </summary>
+        private void ApplyWidthToStageFrame()
+        {
+            if (StageFrameView.Instance != null)
+            {
+                StageFrameView.Instance.Apply(Width);
+            }
+            else if (Width != DefaultMapWidth)
+            {
+                Debug.LogWarning($"StageFrameView がシーンに配置されていないため、右壁とカメラを横 {Width} マスに合わせられません");
+            }
         }
 
         private void RegisterWall(IUnit wall, int h, int w)
@@ -173,16 +237,25 @@ namespace EchoEdge.App.Battle
         /// <returns></returns>
         public IUnit GetUnitAt(int h, int w)
         {
-            if (h < 0 || h >= MapHeight || w < 0 || w >= MapWidth)
+            if (h < 0 || h >= MapHeight || w < 0 || w >= Width)
             {
                 return null;
             }
             return _mapGrid[h, w];
         }
 
+        /// <summary>
+        /// 指定マスに床ギミック（ワープホール・リエイムパッド）かトラップがあるかどうか。
+        /// これらのマスには、エナジーウォール・ビルダーの壁・シーカーの召喚を置かない。
+        /// </summary>
+        public bool HasFloorGimmickAt(int h, int w)
+        {
+            return _floorGimmickCells.Contains((h, w));
+        }
+
         public bool IsInBounds(int h, int w)
         {
-            return h >= 0 && h < MapHeight && w >= 0 && w < MapWidth;
+            return h >= 0 && h < MapHeight && w >= 0 && w < Width;
         }
 
         /// <summary>
@@ -263,16 +336,16 @@ namespace EchoEdge.App.Battle
             var scoreMap = new byte[mapSize, mapSize];
             var steps = count;
             var minScore = int.MinValue / 4;
-            var scoreByStep = new int[steps + 1, MapHeight, MapWidth];
-            var prevH = new int[steps + 1, MapHeight, MapWidth];
-            var prevW = new int[steps + 1, MapHeight, MapWidth];
+            var scoreByStep = new int[steps + 1, MapHeight, Width];
+            var prevH = new int[steps + 1, MapHeight, Width];
+            var prevW = new int[steps + 1, MapHeight, Width];
             var offset = Math.Max(0, Math.Min(byte.MaxValue, count));
 
             for (var step = 0; step <= steps; step++)
             {
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         scoreByStep[step, h, w] = minScore;
                         prevH[step, h, w] = -1;
@@ -292,7 +365,7 @@ namespace EchoEdge.App.Battle
 
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         var baseScore = scoreByStep[step - 1, h, w];
                         if (baseScore == minScore) continue;
@@ -325,7 +398,7 @@ namespace EchoEdge.App.Battle
             {
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         var score = scoreByStep[step, h, w];
                         if (score == minScore) continue;
@@ -532,8 +605,9 @@ namespace EchoEdge.App.Battle
 
         public void ResetMap()
         {
-            _mapGrid = new IUnit[MapHeight, MapWidth];
+            _mapGrid = new IUnit[MapHeight, Width];
             _unitPositions.Clear();
+            _floorGimmickCells.Clear();
 
             // 盤面外のユニットは倒されずに残るため、ウェーブの切り替え時に表示を片付ける
             foreach (var unit in _offBoardUnits)

@@ -7,6 +7,7 @@ using DG.Tweening;
 using System;
 using UnityEngine.InputSystem.Composites;
 
+using EchoEdge.App.Battle;
 using EchoEdge.Presenter.Battle;
 
 namespace EchoEdge.Infra.Camera
@@ -62,9 +63,36 @@ namespace EchoEdge.Infra.Camera
         private CancellationTokenSource _cts;
 
         /// <summary>
-        /// カメラの初期値
+        /// ステージ全体を映すときのカメラの位置（今の横マス数に合わせた値）
         /// </summary>
         private Vector3 _baseCameraPos;
+
+        /// <summary>
+        /// 横16マスのときの <see cref="_baseCameraPos"/>（シーンに置いた位置）
+        /// </summary>
+        private Vector3 _defaultCameraBasePos;
+
+        /// <summary>
+        /// 横16マスのときの OrthographicSize（シーンの vcam の値）
+        /// </summary>
+        private float _defaultOrthographicSize;
+
+        /// <summary>
+        /// ステージ全体を映すときのカメラの距離（今の横マス数に合わせた値）
+        /// </summary>
+        private float _baseCameraDistance = DefaultCameraDistance;
+
+        /// <summary>
+        /// 今の盤面の横マス数
+        /// </summary>
+        private int _stageWidth = MapManager.DefaultMapWidth;
+
+        /// <summary>
+        /// 距離と OrthographicSize の計算に使った画面のアスペクト比
+        /// </summary>
+        private float _appliedAspect;
+
+        private UnityEngine.Camera _mainCamera;
 
         /// <summary>
         /// 追尾対象のTransform
@@ -124,7 +152,7 @@ namespace EchoEdge.Infra.Camera
         private const float TopSpriteAngle = 90;
 
         /// <summary>
-        /// 通常時のカメラの距離
+        /// 通常時のカメラの距離（横16マスのとき）
         /// </summary>
         private const float DefaultCameraDistance = 13;
 
@@ -189,6 +217,12 @@ namespace EchoEdge.Infra.Camera
 
         void LateUpdate()
         {
+            // ウィンドウサイズが変わったら、盤面全体が映るように計算し直す
+            if (!_cameraMoving && !Mathf.Approximately(GetAspect(), _appliedAspect))
+            {
+                RefreshStageFraming();
+            }
+
             if (_isTracking && _trackingTarget != null)
             {
                 _defaultCameraPos.position = _trackingTarget.position;
@@ -215,7 +249,51 @@ namespace EchoEdge.Infra.Camera
         public void Initialize()
         {
             _baseCameraPos = _defaultCameraPos.position;
+            _defaultCameraBasePos = _baseCameraPos;
+            _defaultOrthographicSize = _cinemachineCamera.Lens.OrthographicSize;
             _cinemachineThirdPersonFollow = _cinemachineCamera.GetComponent<CinemachineThirdPersonFollow>();
+        }
+
+        /// <summary>
+        /// 盤面の横マス数に合わせて、ステージ全体を映すときの位置・距離・OrthographicSize を変える。
+        /// 移動中・追尾中などは戻る先だけを変える（<see cref="ActResetCameraTarget"/> などで新しい位置へ戻る）。
+        /// </summary>
+        /// <param name="width">盤面の横マス数</param>
+        public void ApplyStageWidth(int width)
+        {
+            _stageWidth = width;
+            RefreshStageFraming();
+        }
+
+        /// <summary>
+        /// 今の横マス数とアスペクト比から、ステージ全体を映すときの位置・距離・OrthographicSize を計算し直す。
+        /// </summary>
+        private void RefreshStageFraming()
+        {
+            var isAtBase = !_cameraMoving && !_isTracking && !_isGroupFraming && _defaultCameraPos.position == _baseCameraPos;
+            var isAtBaseDistance = isAtBase && Mathf.Approximately(_cinemachineThirdPersonFollow.CameraDistance, _baseCameraDistance);
+
+            _appliedAspect = GetAspect();
+            var extraWidth = _stageWidth - MapManager.DefaultMapWidth;
+
+            // 盤面は左端固定で右に伸びるので、中心は増えた分の半分だけ右へ動く
+            _baseCameraPos = _defaultCameraBasePos + Vector3.right * (extraWidth * 0.5f);
+
+            // 横に映る範囲を増えたマスの分だけ広げ、左右の余白を16マスのときと同じにする。
+            // 縦の9マスは変わらないので、16マスより狭いときは縮めない（上下が切れるため）
+            var extraVisibleWidth = Mathf.Max(0, extraWidth);
+            var halfFov = _cinemachineCamera.Lens.FieldOfView * 0.5f * Mathf.Deg2Rad;
+            _baseCameraDistance = DefaultCameraDistance + extraVisibleWidth / (2f * Mathf.Tan(halfFov) * _appliedAspect);
+            _cinemachineCamera.Lens.OrthographicSize = _defaultOrthographicSize + extraVisibleWidth / (2f * _appliedAspect);
+
+            if (isAtBase) _defaultCameraPos.position = _baseCameraPos;
+            if (isAtBaseDistance) _cinemachineThirdPersonFollow.CameraDistance = _baseCameraDistance;
+        }
+
+        private float GetAspect()
+        {
+            if (_mainCamera == null) _mainCamera = UnityEngine.Camera.main;
+            return _mainCamera != null ? _mainCamera.aspect : _cinemachineCamera.Lens.Aspect;
         }
 
         /// <summary>
@@ -381,7 +459,7 @@ namespace EchoEdge.Infra.Camera
             var halfFov = Mathf.Min(halfVertical, halfHorizontal);
 
             var distance = radius * GroupFramingPadding / Mathf.Sin(halfFov);
-            return Mathf.Clamp(distance, ZoomCameraDistance, DefaultCameraDistance);
+            return Mathf.Clamp(distance, ZoomCameraDistance, _baseCameraDistance);
         }
 
         private async UniTask ActSetCameraTargetsInternal(Vector3 center, float distance)
@@ -508,7 +586,7 @@ namespace EchoEdge.Infra.Camera
 
             var cameraTween = DOTween.To(()=>_cinemachineThirdPersonFollow.CameraDistance,
                 d => _cinemachineThirdPersonFollow.CameraDistance = d, 
-                DefaultCameraDistance, 
+                _baseCameraDistance, 
                 TokenTime)
                 .SetEase(Ease.OutQuad)
                 .SetUpdate(true);
@@ -649,7 +727,7 @@ namespace EchoEdge.Infra.Camera
         /// </summary>
         public UniTask ActMoveCameraToDefault()
         {
-            return ActMoveCameraToDefaultInternal(DefaultCameraDistance, DefaultCameraOffset);
+            return ActMoveCameraToDefaultInternal(_baseCameraDistance, DefaultCameraOffset);
         }
 
         /// <summary>

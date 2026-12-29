@@ -67,6 +67,36 @@ namespace EchoEdge.Infra.Map
             };
         }
 
+        /// <summary>
+        /// CSV の1行目の3列目から、盤面の横マス数を読み取ります。
+        /// 列が無い・空・数値でない場合は <see cref="MapManager.DefaultMapWidth"/>、範囲外の場合は範囲内に丸めた値を返します。
+        /// </summary>
+        public static int GetMapWidth(TextAsset csv)
+        {
+            // CSV が無いときのエラーは GetClearCondition / GetPlacements が出す
+            if (csv == null) return MapManager.DefaultMapWidth;
+
+            var lines = csv.text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) return MapManager.DefaultMapWidth;
+
+            var cols = lines[0].Split(',');
+            if (cols.Length < 3 || string.IsNullOrWhiteSpace(cols[2])) return MapManager.DefaultMapWidth;
+
+            if (!int.TryParse(cols[2].Trim(), out var width))
+            {
+                Debug.LogWarning($"StageLayout.csv の1行目の横マス数が不正なため、{MapManager.DefaultMapWidth} として扱います: {lines[0]}");
+                return MapManager.DefaultMapWidth;
+            }
+
+            var clamped = Mathf.Clamp(width, MapManager.MinMapWidth, MapManager.MaxMapWidth);
+            if (clamped != width)
+            {
+                Debug.LogWarning($"StageLayout.csv の1行目の横マス数 {width} が範囲外（{MapManager.MinMapWidth}〜{MapManager.MaxMapWidth}）のため、{clamped} として扱います");
+            }
+
+            return clamped;
+        }
+
         public static IReadOnlyList<StagePlacementData> GetPlacements(TextAsset csv, int mapHeight, int mapWidth)
         {
             var placements = new List<StagePlacementData>();
@@ -90,7 +120,7 @@ namespace EchoEdge.Infra.Map
 
                 if (!Enum.TryParse(cols[0].Trim(), true, out StageObjectKind objectKind))
                 {
-                    Debug.LogWarning($"StageLayout.csv の {i + 1} 行目の objectKind が不正です: {cols[0]}。有効値: Wall, Unit, SlopeWall");
+                    Debug.LogWarning($"StageLayout.csv の {i + 1} 行目の objectKind が不正です: {cols[0]}。有効値: Wall, Unit, SlopeWall, WarpHole, ReAimPad, Trap");
                     continue;
                 }
 
@@ -179,10 +209,54 @@ namespace EchoEdge.Infra.Map
                     placement.slopeDirection = slopeDirection;
                 }
 
+                if (objectKind == StageObjectKind.WarpHole)
+                {
+                    if (cols.Length < 4 || !int.TryParse(cols[3].Trim(), out int pairId) || pairId < 0)
+                    {
+                        occupied.Remove((height, width));
+                        Debug.LogWarning($"StageLayout.csv の {i + 1} 行目のペア番号が不正です（0以上の整数を4列目に書いてください）: {lines[i]}");
+                        continue;
+                    }
+
+                    placement.pairId = pairId;
+                }
+
+                if (objectKind == StageObjectKind.Trap)
+                {
+                    if (cols.Length < 4 || !TryParseTrapKind(cols[3], out var trapKind))
+                    {
+                        occupied.Remove((height, width));
+                        Debug.LogWarning($"StageLayout.csv の {i + 1} 行目のトラップの種類が不正です（4列目に {string.Join(", ", TrapKindNames)} のどれかを書いてください）: {lines[i]}");
+                        continue;
+                    }
+
+                    placement.trapKind = trapKind;
+                }
+
                 placements.Add(placement);
             }
 
             return placements;
+        }
+
+        /// <summary>
+        /// CSV に書けるトラップの種類（Invalid 以外）
+        /// </summary>
+        public static readonly TrapKinds[] SelectableTrapKinds =
+            Array.FindAll((TrapKinds[])Enum.GetValues(typeof(TrapKinds)), k => k != TrapKinds.Invalid);
+
+        private static readonly string[] TrapKindNames = Array.ConvertAll(SelectableTrapKinds, k => k.ToString());
+
+        /// <summary>
+        /// CSV のトラップの種類（Laser など。大文字小文字は区別しない）を読み取ります。数値や Invalid は受け付けません。
+        /// </summary>
+        public static bool TryParseTrapKind(string text, out TrapKinds kind)
+        {
+            kind = TrapKinds.Invalid;
+            var trimmed = text?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || char.IsDigit(trimmed[0]) || trimmed[0] == '-') return false;
+            if (!Enum.TryParse(trimmed, true, out kind) || !Enum.IsDefined(typeof(TrapKinds), kind)) return false;
+            return kind != TrapKinds.Invalid;
         }
 
         /// <summary>

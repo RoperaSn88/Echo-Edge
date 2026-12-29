@@ -17,7 +17,7 @@ namespace EchoEdge.Infra.Map
 {
     /// <summary>
     /// ステージ（ウェーブ）構築用 CSV を割り当てて、盤面を byte の2次元配列として確認・編集するツール。
-    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵）、下段は選んだマスの詳細。
+    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵 / 4: トラップ）、下段は選んだマスの詳細。
     /// 盤面の上の「←」「→」で、エネミーフェーズごとのユニットの移動をシミュレーションできる（バフは考慮しない）。
     /// </summary>
     public class StageEditorWindow : EditorWindow
@@ -31,6 +31,7 @@ namespace EchoEdge.Infra.Map
             Wall = 1,
             SlopeWall = 2,
             Enemy = 3,
+            Trap = 4,
         }
 
         /// <summary>
@@ -45,6 +46,8 @@ namespace EchoEdge.Infra.Map
             public EnemyKinds enemyKind;
             public int level;
             public int angle;
+            public int pairId;
+            public TrapKinds trapKind;
             public List<EnemyActionKinds> actions = new();
         }
 
@@ -61,7 +64,6 @@ namespace EchoEdge.Infra.Map
         private const int MaxSolveCombinations = 3000;
         private const float CellSize = 44f;
         private const float AxisLabelSize = 22f;
-        private const string DefaultConditionLine = "0, 0";
         private const string DefaultHeaderLine = "ObjectKind,Height,Width,EnemyKind,Level,Actions";
 
         /// <summary>
@@ -72,7 +74,20 @@ namespace EchoEdge.Infra.Map
         // StageClearConditionType の値の順
         private static readonly string[] ClearConditionLabels = { "0: 全滅", "1: 耐久", "2: 連続撃破", "3: ボス撃破" };
 
-        private static readonly string[] CellKindLabels = { "0: 空", "1: 通常の壁", "2: スロープの壁", "3: 敵" };
+        private static readonly string[] CellKindLabels = { "0: 空", "1: 通常の壁", "2: スロープの壁", "3: 敵", "4: トラップ" };
+
+        /// <summary>
+        /// 「4: トラップ」の詳細欄で選べる種類。新しいトラップ・床ギミックはここに足す。
+        /// trapKind は kind が Trap のときだけ使う。先頭が、新しく置いたときの種類になる
+        /// </summary>
+        private static readonly (StageObjectKind kind, TrapKinds trapKind, string name, string label)[] TrapOptions =
+        {
+            (StageObjectKind.Trap, TrapKinds.Laser, "レーザー", "レーザー (Laser)"),
+            (StageObjectKind.WarpHole, TrapKinds.Invalid, "ワープホール", "ワープホール (Warp)"),
+            (StageObjectKind.ReAimPad, TrapKinds.Invalid, "リエイムパッド", "リエイムパッド (ReAim)"),
+        };
+
+        private static readonly string[] TrapOptionLabels = TrapOptions.Select(o => o.label).ToArray();
 
         private static readonly string[] ActionLabels = { "攻撃 (Attack)", "スキル (Skill)", "なにもしない (None)" };
 
@@ -94,6 +109,7 @@ namespace EchoEdge.Infra.Map
         private static readonly Color WallColor = new(0.62f, 0.62f, 0.66f);
         private static readonly Color SlopeWallColor = new(0.24f, 0.55f, 0.62f);
         private static readonly Color EnemyColor = new(0.75f, 0.30f, 0.28f);
+        private static readonly Color TrapColor = new(0.55f, 0.32f, 0.85f);
         private static readonly Color SelectedColor = new(1f, 0.85f, 0.2f);
         private static readonly Color MovedFromColor = new(0.75f, 0.30f, 0.28f, 0.35f);
         private static readonly Color MismatchColor = new(1f, 0.5f, 0.1f);
@@ -101,7 +117,7 @@ namespace EchoEdge.Infra.Map
         [SerializeField]
         private TextAsset _csv;
 
-        private string _conditionLine = DefaultConditionLine;
+        private int _width = MapManager.DefaultMapWidth;
         private string _headerLine = DefaultHeaderLine;
         private StageClearConditionData _clearCondition;
         private List<Placement> _placements = new();
@@ -193,7 +209,7 @@ namespace EchoEdge.Infra.Map
         private void LoadCsv(TextAsset csv)
         {
             _placements = new List<Placement>();
-            _conditionLine = DefaultConditionLine;
+            _width = MapManager.DefaultMapWidth;
             _headerLine = DefaultHeaderLine;
             _clearCondition = null;
             _skippedRowCount = 0;
@@ -207,12 +223,12 @@ namespace EchoEdge.Infra.Map
             if (csv == null) return;
 
             var lines = csv.text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length >= 1) _conditionLine = lines[0];
             if (lines.Length >= 2) _headerLine = lines[1];
 
             _clearCondition = StageLayoutLoader.GetClearCondition(csv);
+            _width = StageLayoutLoader.GetMapWidth(csv);
 
-            foreach (var data in StageLayoutLoader.GetPlacements(csv, MapManager.MapHeight, MapManager.MapWidth))
+            foreach (var data in StageLayoutLoader.GetPlacements(csv, MapManager.MapHeight, _width))
             {
                 _placements.Add(new Placement
                 {
@@ -222,6 +238,8 @@ namespace EchoEdge.Infra.Map
                     enemyKind = data.enemyKind,
                     level = data.level,
                     angle = StageLayoutLoader.GetSlopeAngle(data.slopeDirection),
+                    pairId = data.pairId,
+                    trapKind = data.trapKind,
                     actions = new List<EnemyActionKinds>(data.actions),
                 });
             }
@@ -234,9 +252,12 @@ namespace EchoEdge.Infra.Map
             var path = AssetDatabase.GetAssetPath(_csv);
             if (string.IsNullOrEmpty(path)) return;
 
+            // 幅を縮めて範囲外になった配置は、読み込み時（GetPlacements）と同じく捨てる
+            if (_placements.RemoveAll(p => !IsInBounds(p.h, p.w)) > 0) InvalidateSimulation();
+
             var newLine = _csv.text.Contains("\r\n") ? "\r\n" : "\n";
             var builder = new StringBuilder();
-            builder.Append(_conditionLine).Append(newLine);
+            builder.Append($"{(int)_clearCondition.conditionType}, {_clearCondition.conditionValue}, {_width}").Append(newLine);
             var headerLine = _headerLine;
             if (_placements.Any(p => p.kind == StageObjectKind.Unit && p.actions.Count > 0) &&
                 !headerLine.Contains(ActionsHeader, StringComparison.OrdinalIgnoreCase))
@@ -254,6 +275,15 @@ namespace EchoEdge.Infra.Map
                         break;
                     case StageObjectKind.SlopeWall:
                         builder.Append($"SlopeWall, {placement.h}, {placement.w}, {placement.angle}");
+                        break;
+                    case StageObjectKind.WarpHole:
+                        builder.Append($"WarpHole, {placement.h}, {placement.w}, {placement.pairId}");
+                        break;
+                    case StageObjectKind.ReAimPad:
+                        builder.Append($"ReAimPad, {placement.h}, {placement.w}");
+                        break;
+                    case StageObjectKind.Trap:
+                        builder.Append($"Trap, {placement.h}, {placement.w}, {placement.trapKind}");
                         break;
                     case StageObjectKind.Unit:
                         builder.Append($"Unit, {placement.h}, {placement.w}, {placement.enemyKind}");
@@ -347,9 +377,37 @@ namespace EchoEdge.Infra.Map
                 {
                     _clearCondition.conditionType = type;
                     _clearCondition.conditionValue = value;
-                    _conditionLine = $"{(int)type}, {value}";
                     _isDirty = true;
                 }
+            }
+
+            DrawWidthField();
+        }
+
+        /// <summary>
+        /// 盤面の横マス数（CSV の1行目の3列目）
+        /// </summary>
+        private void DrawWidthField()
+        {
+            var newWidth = EditorGUILayout.IntSlider(
+                new GUIContent("横マス数", "CSV の1行目の3列目に保存します。盤面は左端固定で右に伸びます"),
+                _width, MapManager.MinMapWidth, MapManager.MaxMapWidth);
+            if (newWidth != _width)
+            {
+                _width = newWidth;
+                // 逆算の目標が範囲外になることがあるため、いったん抜ける
+                ExitReverseMode();
+                if (_selectedCell is { } cell && !IsInBounds(cell.h, cell.w)) _selectedCell = null;
+                if (_selectedPlacement != null && !IsInBounds(_selectedPlacement.h, _selectedPlacement.w)) _selectedPlacement = null;
+                MarkDirty();
+            }
+
+            var outOfBoundsCount = _placements.Count(p => !IsInBounds(p.h, p.w));
+            if (outOfBoundsCount > 0)
+            {
+                EditorGUILayout.HelpBox(
+                    $"横 {_width} マスの範囲外になる配置が {outOfBoundsCount} 個あります。保存するとその配置は消えます。",
+                    MessageType.Warning);
             }
         }
 
@@ -393,7 +451,7 @@ namespace EchoEdge.Infra.Map
             if (_turnPositions == null)
             {
                 _simulatedUnits = _placements
-                    .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard())
+                    .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard() && IsInBounds(p.h, p.w))
                     .ToList();
                 _turnPositions = new List<(int h, int w)[]>
                 {
@@ -414,7 +472,7 @@ namespace EchoEdge.Infra.Map
 
         private bool[,] BuildWalls()
         {
-            var walls = new bool[MapManager.MapHeight, MapManager.MapWidth];
+            var walls = new bool[MapManager.MapHeight, _width];
             foreach (var placement in _placements)
             {
                 if (placement.kind is StageObjectKind.Wall or StageObjectKind.SlopeWall && IsInBounds(placement.h, placement.w))
@@ -492,7 +550,7 @@ namespace EchoEdge.Infra.Map
             var turn = _turn;
             var walls = BuildWalls();
             var units = _placements
-                .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard())
+                .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard() && IsInBounds(p.h, p.w))
                 .ToList();
             var simUnits = units.Select(ToSimUnit).ToList();
             var count = units.Count;
@@ -530,7 +588,7 @@ namespace EchoEdge.Infra.Map
             // 候補の少ないユニットから決めていく
             var order = Enumerable.Range(0, count).OrderBy(i => candidates[i].Count).ToArray();
             var chosen = new (int h, int w)[count];
-            var occupied = new bool[MapManager.MapHeight, MapManager.MapWidth];
+            var occupied = new bool[MapManager.MapHeight, _width];
             (int h, int w)[] best = null;
             var bestKey = -1;
             var bestHasTie = false;
@@ -634,13 +692,13 @@ namespace EchoEdge.Infra.Map
         /// そのユニットだけを盤面に置いて turn 回動かしたとき、target に来る初期位置の一覧。
         /// 同点（ランダム）が無いもの → 右にあるもの（毎フェーズしっかり動いて見える）→ 目標と縦が近いものの順。
         /// </summary>
-        private static List<(int h, int w)> FindStartCandidates(bool[,] walls, StageMoveSimulator.Unit unit, (int h, int w) target, int turn)
+        private List<(int h, int w)> FindStartCandidates(bool[,] walls, StageMoveSimulator.Unit unit, (int h, int w) target, int turn)
         {
             var found = new List<((int h, int w) start, bool hasTie)>();
             var single = new[] { unit };
             for (var h = 0; h < MapManager.MapHeight; h++)
             {
-                for (var w = 0; w < MapManager.MapWidth; w++)
+                for (var w = 0; w < _width; w++)
                 {
                     if (!IsFootprintWithoutWall(walls, h, w, unit.Size)) continue;
 
@@ -664,7 +722,7 @@ namespace EchoEdge.Infra.Map
                 .ToList();
         }
 
-        private static bool IsFootprintWithoutWall(bool[,] walls, int h, int w, int span)
+        private bool IsFootprintWithoutWall(bool[,] walls, int h, int w, int span)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -676,7 +734,7 @@ namespace EchoEdge.Infra.Map
             return true;
         }
 
-        private static bool IsFootprintFree(bool[,] occupied, (int h, int w) anchor, int span)
+        private bool IsFootprintFree(bool[,] occupied, (int h, int w) anchor, int span)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -690,7 +748,7 @@ namespace EchoEdge.Infra.Map
             return true;
         }
 
-        private static void SetFootprint(bool[,] occupied, (int h, int w) anchor, int span, bool value)
+        private void SetFootprint(bool[,] occupied, (int h, int w) anchor, int span, bool value)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -718,8 +776,8 @@ namespace EchoEdge.Infra.Map
         {
             EnsureSimulated(_turn);
 
-            var cells = new byte[MapManager.MapHeight, MapManager.MapWidth];
-            var owners = new Placement[MapManager.MapHeight, MapManager.MapWidth];
+            var cells = new byte[MapManager.MapHeight, _width];
+            var owners = new Placement[MapManager.MapHeight, _width];
 
             foreach (var placement in _placements)
             {
@@ -732,6 +790,9 @@ namespace EchoEdge.Infra.Map
                         break;
                     case StageObjectKind.SlopeWall:
                         kind = CellKind.SlopeWall;
+                        break;
+                    case var trapKind when IsTrapCell(trapKind):
+                        kind = CellKind.Trap;
                         break;
                     case StageObjectKind.Unit when !placement.enemyKind.IsOffBoard():
                         kind = CellKind.Enemy;
@@ -844,7 +905,7 @@ namespace EchoEdge.Infra.Map
         {
             var (cells, owners) = BuildBoard();
             var height = MapManager.MapHeight;
-            var width = MapManager.MapWidth;
+            var width = _width;
 
             var totalWidth = AxisLabelSize + CellSize * width;
             var totalHeight = AxisLabelSize + CellSize * height;
@@ -905,6 +966,7 @@ namespace EchoEdge.Infra.Map
                 CellKind.Wall => WallColor,
                 CellKind.SlopeWall => SlopeWallColor,
                 CellKind.Enemy => EnemyColor,
+                CellKind.Trap => TrapColor,
                 _ => EmptyColor,
             });
 
@@ -932,6 +994,7 @@ namespace EchoEdge.Infra.Map
             var detail = kind switch
             {
                 CellKind.SlopeWall when owner != null => $"{owner.angle}°",
+                CellKind.Trap when owner != null => GetTrapLabel(owner),
                 CellKind.Enemy when owner != null && GetPosition(owner) == (h, w) => GetShortEnemyLabel(owner),
                 _ => string.Empty,
             };
@@ -1029,6 +1092,9 @@ namespace EchoEdge.Infra.Map
                     case StageObjectKind.SlopeWall:
                         DrawSlopeWallFields(target);
                         break;
+                    case var trapKind when IsTrapCell(trapKind):
+                        DrawTrapFields(target);
+                        break;
                     case StageObjectKind.Unit:
                         DrawEnemyFields(target);
                         break;
@@ -1091,6 +1157,78 @@ namespace EchoEdge.Infra.Map
             {
                 placement.angle = StageLayoutLoader.SlopeAngles[newIndex];
                 MarkDirty();
+            }
+        }
+
+        /// <summary>
+        /// 盤面で「4: トラップ」として扱う配置か（レーザーなどのトラップと床ギミック）
+        /// </summary>
+        private static bool IsTrapCell(StageObjectKind kind)
+        {
+            return kind == StageObjectKind.Trap || kind.IsFloorGimmick();
+        }
+
+        private static int GetTrapOptionIndex(Placement placement)
+        {
+            return Array.FindIndex(TrapOptions, o =>
+                o.kind == placement.kind && (o.kind != StageObjectKind.Trap || o.trapKind == placement.trapKind));
+        }
+
+        /// <summary>
+        /// トラップの種類と、種類ごとの設定欄
+        /// </summary>
+        private void DrawTrapFields(Placement placement)
+        {
+            var index = GetTrapOptionIndex(placement);
+            using (new EditorGUI.DisabledScope(_turn != 0))
+            {
+                var newIndex = EditorGUILayout.Popup("トラップ", Math.Max(0, index), TrapOptionLabels);
+                if (newIndex != index)
+                {
+                    placement.kind = TrapOptions[newIndex].kind;
+                    placement.trapKind = TrapOptions[newIndex].trapKind;
+                    if (placement.kind == StageObjectKind.WarpHole) placement.pairId = SuggestWarpHolePairId(placement);
+                    MarkDirty();
+                }
+            }
+
+            switch (placement.kind)
+            {
+                case StageObjectKind.WarpHole:
+                    DrawWarpHoleFields(placement);
+                    break;
+                case StageObjectKind.ReAimPad:
+                    EditorGUILayout.HelpBox("一閃が触れるとパッドの中心で止まり、そこから向きを選び直せます（残りの反射回数はそのまま）。", MessageType.None);
+                    break;
+                case StageObjectKind.Trap when placement.trapKind == TrapKinds.Laser:
+                    EditorGUILayout.HelpBox("触れた対象（一閃中のプレイヤー・移動でこのマスに入った敵）に、対象の最大HPの20%のダメージを与えます。", MessageType.None);
+                    break;
+            }
+        }
+
+        private void DrawWarpHoleFields(Placement placement)
+        {
+            var newPairId = Mathf.Max(0, EditorGUILayout.IntField(
+                new GUIContent("ペア番号", "同じペア番号のワープホール2つが対になります。一閃が片方に入ると、もう片方から同じ向きで出ます"),
+                placement.pairId));
+            if (newPairId != placement.pairId)
+            {
+                placement.pairId = newPairId;
+                MarkDirty();
+            }
+
+            var partners = _placements.Where(p => p != placement && p.kind == StageObjectKind.WarpHole && p.pairId == placement.pairId).ToList();
+            if (partners.Count == 1)
+            {
+                EditorGUILayout.LabelField("対のワープホール", $"縦 {partners[0].h}, 横 {partners[0].w}");
+            }
+            else
+            {
+                EditorGUILayout.HelpBox(
+                    partners.Count == 0
+                        ? $"ペア番号 {placement.pairId} のワープホールがもう1つありません。対が無いワープホールは何も起きません。"
+                        : $"ペア番号 {placement.pairId} のワープホールが {partners.Count + 1} 個あります。同じ番号はちょうど2つにしてください（このペアは使えません）。",
+                    MessageType.Warning);
             }
         }
 
@@ -1261,6 +1399,7 @@ namespace EchoEdge.Infra.Map
             {
                 StageObjectKind.Wall => CellKind.Wall,
                 StageObjectKind.SlopeWall => CellKind.SlopeWall,
+                var trapKind when IsTrapCell(trapKind) => CellKind.Trap,
                 _ => CellKind.Enemy,
             };
         }
@@ -1341,6 +1480,7 @@ namespace EchoEdge.Infra.Map
                 CellKind.Wall => new Placement { kind = StageObjectKind.Wall, h = h, w = w, enemyKind = EnemyKinds.Invalid },
                 CellKind.SlopeWall => new Placement { kind = StageObjectKind.SlopeWall, h = h, w = w, enemyKind = EnemyKinds.Invalid, angle = StageLayoutLoader.SlopeAngles[0] },
                 CellKind.Enemy => new Placement { kind = StageObjectKind.Unit, h = h, w = w, enemyKind = EnemyKinds.Skya },
+                CellKind.Trap => new Placement { kind = TrapOptions[0].kind, h = h, w = w, enemyKind = EnemyKinds.Invalid, trapKind = TrapOptions[0].trapKind },
                 _ => null,
             };
 
@@ -1354,6 +1494,24 @@ namespace EchoEdge.Infra.Map
                 if (created is { kind: StageObjectKind.Unit }) _targets[created] = (h, w);
                 SolveReverse();
             }
+        }
+
+        /// <summary>
+        /// 新しく置くワープホールのペア番号。対の片方しか無い番号があればそれ、無ければ未使用の最小の番号
+        /// </summary>
+        private int SuggestWarpHolePairId(Placement ignore)
+        {
+            var counts = _placements.Where(p => p != ignore && p.kind == StageObjectKind.WarpHole)
+                .GroupBy(p => p.pairId)
+                .ToDictionary(g => g.Key, g => g.Count());
+            foreach (var pair in counts.OrderBy(p => p.Key))
+            {
+                if (pair.Value == 1) return pair.Key;
+            }
+
+            var id = 0;
+            while (counts.ContainsKey(id)) id++;
+            return id;
         }
 
         private void TryChangeEnemyKind(Placement placement, EnemyKinds enemyKind)
@@ -1412,9 +1570,9 @@ namespace EchoEdge.Infra.Map
             return status != null ? status.Size.FootprintSpan() : 1;
         }
 
-        private static bool IsInBounds(int h, int w)
+        private bool IsInBounds(int h, int w)
         {
-            return h >= 0 && h < MapManager.MapHeight && w >= 0 && w < MapManager.MapWidth;
+            return h >= 0 && h < MapManager.MapHeight && w >= 0 && w < _width;
         }
 
         private static string GetEnemyName(EnemyKinds enemyKind)
@@ -1427,6 +1585,17 @@ namespace EchoEdge.Infra.Map
             var name = GetEnemyName(placement.enemyKind);
             if (name.Length > 4) name = name.Substring(0, 4);
             return placement.level > 0 ? $"{name}\nLv{placement.level}" : name;
+        }
+
+        /// <summary>
+        /// 盤面のマスに出すトラップの短い表示（ワープホールはペア番号つき）
+        /// </summary>
+        private static string GetTrapLabel(Placement placement)
+        {
+            var index = GetTrapOptionIndex(placement);
+            var name = index >= 0 ? TrapOptions[index].name : placement.kind.ToString();
+            if (name.Length > 4) name = name.Substring(0, 4);
+            return placement.kind == StageObjectKind.WarpHole ? $"{name}\n{placement.pairId}" : name;
         }
 
         private static string GetAngleLabel(int angle)
