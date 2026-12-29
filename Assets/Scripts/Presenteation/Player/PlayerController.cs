@@ -4,7 +4,9 @@ using Cysharp.Threading.Tasks;
 using DG.Tweening;
 using UnityEngine;
 
+using EchoEdge.App.Battle;
 using EchoEdge.Domain.Battle;
+using EchoEdge.Presenter.Battle;
 
 namespace EchoEdge.Presenter.Player
 {
@@ -108,6 +110,11 @@ namespace EchoEdge.Presenter.Player
         /// </summary>
         private readonly List<Collider> _pendingTriggers = new();
 
+        /// <summary>
+        /// この一閃で発動したトラップ。同じ一閃の中では、同じトラップは1回だけ発動する（反射して2回通っても1回）
+        /// </summary>
+        private readonly HashSet<Trap> _activatedTraps = new();
+
         public void Start()
         {
             Instance = this;
@@ -137,6 +144,7 @@ namespace EchoEdge.Presenter.Player
             _canAttack = true;
             _isWaitingMoveStart = true;
             _pendingTriggers.Clear();
+            _activatedTraps.Clear();
             try
             {
                 await _currentAttackAction.ExecuteAsync(targetPos);
@@ -177,7 +185,7 @@ namespace EchoEdge.Presenter.Player
             foreach (var other in pending)
             {
                 if (other == null || !other.enabled || !other.gameObject.activeInHierarchy) continue;
-                _currentAttackAction?.OnTriggerEnter(other);
+                HandleAttackTrigger(other);
             }
         }
 
@@ -332,6 +340,24 @@ namespace EchoEdge.Presenter.Player
                 if (!_pendingTriggers.Contains(other)) _pendingTriggers.Add(other);
                 return;
             }
+            HandleAttackTrigger(other);
+        }
+
+        /// <summary>
+        /// 一閃中に触れたコライダーの処理。トラップならトラップを発動し、それ以外は実行中の攻撃の判定に委譲する。
+        /// </summary>
+        private void HandleAttackTrigger(Collider other)
+        {
+            if (TrapManager.TryGetTrap(other, out var trap))
+            {
+                if (_activatedTraps.Add(trap))
+                {
+                    // 一閃は止めずに進み続ける（ダメージ表示などは並行して行う）
+                    trap.Activate(PlayerTrapTarget.Instance).Forget();
+                }
+                return;
+            }
+
             _currentAttackAction?.OnTriggerEnter(other);
         }
 
