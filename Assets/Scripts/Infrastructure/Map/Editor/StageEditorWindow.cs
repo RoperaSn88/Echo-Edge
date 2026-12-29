@@ -64,7 +64,6 @@ namespace EchoEdge.Infra.Map
         private const int MaxSolveCombinations = 3000;
         private const float CellSize = 44f;
         private const float AxisLabelSize = 22f;
-        private const string DefaultConditionLine = "0, 0";
         private const string DefaultHeaderLine = "ObjectKind,Height,Width,EnemyKind,Level,Actions";
 
         /// <summary>
@@ -118,7 +117,7 @@ namespace EchoEdge.Infra.Map
         [SerializeField]
         private TextAsset _csv;
 
-        private string _conditionLine = DefaultConditionLine;
+        private int _width = MapManager.DefaultMapWidth;
         private string _headerLine = DefaultHeaderLine;
         private StageClearConditionData _clearCondition;
         private List<Placement> _placements = new();
@@ -210,7 +209,7 @@ namespace EchoEdge.Infra.Map
         private void LoadCsv(TextAsset csv)
         {
             _placements = new List<Placement>();
-            _conditionLine = DefaultConditionLine;
+            _width = MapManager.DefaultMapWidth;
             _headerLine = DefaultHeaderLine;
             _clearCondition = null;
             _skippedRowCount = 0;
@@ -224,12 +223,12 @@ namespace EchoEdge.Infra.Map
             if (csv == null) return;
 
             var lines = csv.text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length >= 1) _conditionLine = lines[0];
             if (lines.Length >= 2) _headerLine = lines[1];
 
             _clearCondition = StageLayoutLoader.GetClearCondition(csv);
+            _width = StageLayoutLoader.GetMapWidth(csv);
 
-            foreach (var data in StageLayoutLoader.GetPlacements(csv, MapManager.MapHeight, MapManager.MapWidth))
+            foreach (var data in StageLayoutLoader.GetPlacements(csv, MapManager.MapHeight, _width))
             {
                 _placements.Add(new Placement
                 {
@@ -253,9 +252,12 @@ namespace EchoEdge.Infra.Map
             var path = AssetDatabase.GetAssetPath(_csv);
             if (string.IsNullOrEmpty(path)) return;
 
+            // 幅を縮めて範囲外になった配置は、読み込み時（GetPlacements）と同じく捨てる
+            if (_placements.RemoveAll(p => !IsInBounds(p.h, p.w)) > 0) InvalidateSimulation();
+
             var newLine = _csv.text.Contains("\r\n") ? "\r\n" : "\n";
             var builder = new StringBuilder();
-            builder.Append(_conditionLine).Append(newLine);
+            builder.Append($"{(int)_clearCondition.conditionType}, {_clearCondition.conditionValue}, {_width}").Append(newLine);
             var headerLine = _headerLine;
             if (_placements.Any(p => p.kind == StageObjectKind.Unit && p.actions.Count > 0) &&
                 !headerLine.Contains(ActionsHeader, StringComparison.OrdinalIgnoreCase))
@@ -375,9 +377,37 @@ namespace EchoEdge.Infra.Map
                 {
                     _clearCondition.conditionType = type;
                     _clearCondition.conditionValue = value;
-                    _conditionLine = $"{(int)type}, {value}";
                     _isDirty = true;
                 }
+            }
+
+            DrawWidthField();
+        }
+
+        /// <summary>
+        /// 盤面の横マス数（CSV の1行目の3列目）
+        /// </summary>
+        private void DrawWidthField()
+        {
+            var newWidth = EditorGUILayout.IntSlider(
+                new GUIContent("横マス数", "CSV の1行目の3列目に保存します。盤面は左端固定で右に伸びます"),
+                _width, MapManager.MinMapWidth, MapManager.MaxMapWidth);
+            if (newWidth != _width)
+            {
+                _width = newWidth;
+                // 逆算の目標が範囲外になることがあるため、いったん抜ける
+                ExitReverseMode();
+                if (_selectedCell is { } cell && !IsInBounds(cell.h, cell.w)) _selectedCell = null;
+                if (_selectedPlacement != null && !IsInBounds(_selectedPlacement.h, _selectedPlacement.w)) _selectedPlacement = null;
+                MarkDirty();
+            }
+
+            var outOfBoundsCount = _placements.Count(p => !IsInBounds(p.h, p.w));
+            if (outOfBoundsCount > 0)
+            {
+                EditorGUILayout.HelpBox(
+                    $"横 {_width} マスの範囲外になる配置が {outOfBoundsCount} 個あります。保存するとその配置は消えます。",
+                    MessageType.Warning);
             }
         }
 
@@ -421,7 +451,7 @@ namespace EchoEdge.Infra.Map
             if (_turnPositions == null)
             {
                 _simulatedUnits = _placements
-                    .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard())
+                    .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard() && IsInBounds(p.h, p.w))
                     .ToList();
                 _turnPositions = new List<(int h, int w)[]>
                 {
@@ -442,7 +472,7 @@ namespace EchoEdge.Infra.Map
 
         private bool[,] BuildWalls()
         {
-            var walls = new bool[MapManager.MapHeight, MapManager.MapWidth];
+            var walls = new bool[MapManager.MapHeight, _width];
             foreach (var placement in _placements)
             {
                 if (placement.kind is StageObjectKind.Wall or StageObjectKind.SlopeWall && IsInBounds(placement.h, placement.w))
@@ -520,7 +550,7 @@ namespace EchoEdge.Infra.Map
             var turn = _turn;
             var walls = BuildWalls();
             var units = _placements
-                .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard())
+                .Where(p => p.kind == StageObjectKind.Unit && !p.enemyKind.IsOffBoard() && IsInBounds(p.h, p.w))
                 .ToList();
             var simUnits = units.Select(ToSimUnit).ToList();
             var count = units.Count;
@@ -558,7 +588,7 @@ namespace EchoEdge.Infra.Map
             // 候補の少ないユニットから決めていく
             var order = Enumerable.Range(0, count).OrderBy(i => candidates[i].Count).ToArray();
             var chosen = new (int h, int w)[count];
-            var occupied = new bool[MapManager.MapHeight, MapManager.MapWidth];
+            var occupied = new bool[MapManager.MapHeight, _width];
             (int h, int w)[] best = null;
             var bestKey = -1;
             var bestHasTie = false;
@@ -662,13 +692,13 @@ namespace EchoEdge.Infra.Map
         /// そのユニットだけを盤面に置いて turn 回動かしたとき、target に来る初期位置の一覧。
         /// 同点（ランダム）が無いもの → 右にあるもの（毎フェーズしっかり動いて見える）→ 目標と縦が近いものの順。
         /// </summary>
-        private static List<(int h, int w)> FindStartCandidates(bool[,] walls, StageMoveSimulator.Unit unit, (int h, int w) target, int turn)
+        private List<(int h, int w)> FindStartCandidates(bool[,] walls, StageMoveSimulator.Unit unit, (int h, int w) target, int turn)
         {
             var found = new List<((int h, int w) start, bool hasTie)>();
             var single = new[] { unit };
             for (var h = 0; h < MapManager.MapHeight; h++)
             {
-                for (var w = 0; w < MapManager.MapWidth; w++)
+                for (var w = 0; w < _width; w++)
                 {
                     if (!IsFootprintWithoutWall(walls, h, w, unit.Size)) continue;
 
@@ -692,7 +722,7 @@ namespace EchoEdge.Infra.Map
                 .ToList();
         }
 
-        private static bool IsFootprintWithoutWall(bool[,] walls, int h, int w, int span)
+        private bool IsFootprintWithoutWall(bool[,] walls, int h, int w, int span)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -704,7 +734,7 @@ namespace EchoEdge.Infra.Map
             return true;
         }
 
-        private static bool IsFootprintFree(bool[,] occupied, (int h, int w) anchor, int span)
+        private bool IsFootprintFree(bool[,] occupied, (int h, int w) anchor, int span)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -718,7 +748,7 @@ namespace EchoEdge.Infra.Map
             return true;
         }
 
-        private static void SetFootprint(bool[,] occupied, (int h, int w) anchor, int span, bool value)
+        private void SetFootprint(bool[,] occupied, (int h, int w) anchor, int span, bool value)
         {
             for (var dh = 0; dh < span; dh++)
             {
@@ -746,8 +776,8 @@ namespace EchoEdge.Infra.Map
         {
             EnsureSimulated(_turn);
 
-            var cells = new byte[MapManager.MapHeight, MapManager.MapWidth];
-            var owners = new Placement[MapManager.MapHeight, MapManager.MapWidth];
+            var cells = new byte[MapManager.MapHeight, _width];
+            var owners = new Placement[MapManager.MapHeight, _width];
 
             foreach (var placement in _placements)
             {
@@ -875,7 +905,7 @@ namespace EchoEdge.Infra.Map
         {
             var (cells, owners) = BuildBoard();
             var height = MapManager.MapHeight;
-            var width = MapManager.MapWidth;
+            var width = _width;
 
             var totalWidth = AxisLabelSize + CellSize * width;
             var totalHeight = AxisLabelSize + CellSize * height;
@@ -1540,9 +1570,9 @@ namespace EchoEdge.Infra.Map
             return status != null ? status.Size.FootprintSpan() : 1;
         }
 
-        private static bool IsInBounds(int h, int w)
+        private bool IsInBounds(int h, int w)
         {
-            return h >= 0 && h < MapManager.MapHeight && w >= 0 && w < MapManager.MapWidth;
+            return h >= 0 && h < MapManager.MapHeight && w >= 0 && w < _width;
         }
 
         private static string GetEnemyName(EnemyKinds enemyKind)

@@ -24,14 +24,24 @@ namespace EchoEdge.App.Battle
         public const int MapHeight = 9;
 
         /// <summary>
-        /// マップの横
+        /// マップの横の既定値（CSV に横マス数が無いとき）。シーンの右壁・カメラもこの幅を基準に置いてある
         /// </summary>
-        public const int MapWidth = 16;
+        public const int DefaultMapWidth = 16;
+
+        /// <summary>
+        /// CSV で指定できる横マス数の下限
+        /// </summary>
+        public const int MinMapWidth = 8;
+
+        /// <summary>
+        /// CSV で指定できる横マス数の上限。シーンの床・奥と手前の壁はこの幅まで敷いておく
+        /// </summary>
+        public const int MaxMapWidth = 24;
 
         /// <summary>
         /// マップ全体
         /// </summary>
-        private IUnit[,] _mapGrid = new IUnit[MapHeight, MapWidth];
+        private IUnit[,] _mapGrid = new IUnit[MapHeight, DefaultMapWidth];
         private readonly Dictionary<IUnit, (int h, int w)> _unitPositions = new();
 
         /// <summary>
@@ -63,7 +73,11 @@ namespace EchoEdge.App.Battle
         }
 
         public int Height => MapHeight;
-        public int Width => MapWidth;
+
+        /// <summary>
+        /// マップの横。ウェーブの CSV を読み込むたびに変わる
+        /// </summary>
+        public int Width { get; private set; } = DefaultMapWidth;
 
         public void Start()
         {
@@ -72,13 +86,16 @@ namespace EchoEdge.App.Battle
 
         public async UniTask BuildStageFromCsv()
         {
+            // 幅を確定してから、盤面・右壁・カメラをその幅に合わせる
+            Width = StageLayoutLoader.GetMapWidth(WaveManager.CurrentWaveCsv);
             ResetMap();
+            ApplyWidthToStageFrame();
             BuildingManager.Instance?.ResetWalls();
 
             var clearCondition = StageLayoutLoader.GetClearCondition(WaveManager.CurrentWaveCsv);
             GameClearManager.SetStageClearConditionType(clearCondition.conditionType);
 
-            var placements = StageLayoutLoader.GetPlacements(WaveManager.CurrentWaveCsv, MapHeight, MapWidth);
+            var placements = StageLayoutLoader.GetPlacements(WaveManager.CurrentWaveCsv, MapHeight, Width);
             var initialEnemyCount = 0;
             await UniTask.WaitUntil(() => BuildingManager.Instance != null);
             await UniTask.WaitUntil(() => UnitSpawner.Instance != null);
@@ -148,6 +165,21 @@ namespace EchoEdge.App.Battle
             GameClearManager.Initialize(needsConditionValueFromCsv ? clearCondition.conditionValue : initialEnemyCount);
         }
 
+        /// <summary>
+        /// 右壁とカメラを今の横マス数に合わせる
+        /// </summary>
+        private void ApplyWidthToStageFrame()
+        {
+            if (StageFrameView.Instance != null)
+            {
+                StageFrameView.Instance.Apply(Width);
+            }
+            else if (Width != DefaultMapWidth)
+            {
+                Debug.LogWarning($"StageFrameView がシーンに配置されていないため、右壁とカメラを横 {Width} マスに合わせられません");
+            }
+        }
+
         private void RegisterWall(IUnit wall, int h, int w)
         {
             if (_mapGrid[h, w] == null)
@@ -205,7 +237,7 @@ namespace EchoEdge.App.Battle
         /// <returns></returns>
         public IUnit GetUnitAt(int h, int w)
         {
-            if (h < 0 || h >= MapHeight || w < 0 || w >= MapWidth)
+            if (h < 0 || h >= MapHeight || w < 0 || w >= Width)
             {
                 return null;
             }
@@ -223,7 +255,7 @@ namespace EchoEdge.App.Battle
 
         public bool IsInBounds(int h, int w)
         {
-            return h >= 0 && h < MapHeight && w >= 0 && w < MapWidth;
+            return h >= 0 && h < MapHeight && w >= 0 && w < Width;
         }
 
         /// <summary>
@@ -304,16 +336,16 @@ namespace EchoEdge.App.Battle
             var scoreMap = new byte[mapSize, mapSize];
             var steps = count;
             var minScore = int.MinValue / 4;
-            var scoreByStep = new int[steps + 1, MapHeight, MapWidth];
-            var prevH = new int[steps + 1, MapHeight, MapWidth];
-            var prevW = new int[steps + 1, MapHeight, MapWidth];
+            var scoreByStep = new int[steps + 1, MapHeight, Width];
+            var prevH = new int[steps + 1, MapHeight, Width];
+            var prevW = new int[steps + 1, MapHeight, Width];
             var offset = Math.Max(0, Math.Min(byte.MaxValue, count));
 
             for (var step = 0; step <= steps; step++)
             {
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         scoreByStep[step, h, w] = minScore;
                         prevH[step, h, w] = -1;
@@ -333,7 +365,7 @@ namespace EchoEdge.App.Battle
 
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         var baseScore = scoreByStep[step - 1, h, w];
                         if (baseScore == minScore) continue;
@@ -366,7 +398,7 @@ namespace EchoEdge.App.Battle
             {
                 for (var h = 0; h < MapHeight; h++)
                 {
-                    for (var w = 0; w < MapWidth; w++)
+                    for (var w = 0; w < Width; w++)
                     {
                         var score = scoreByStep[step, h, w];
                         if (score == minScore) continue;
@@ -573,7 +605,7 @@ namespace EchoEdge.App.Battle
 
         public void ResetMap()
         {
-            _mapGrid = new IUnit[MapHeight, MapWidth];
+            _mapGrid = new IUnit[MapHeight, Width];
             _unitPositions.Clear();
             _floorGimmickCells.Clear();
 

@@ -15,15 +15,17 @@ namespace EchoEdge.Domain.Phase
 
         public async UniTask<IPhase> WaitPhase()
         {
-            CameraManager.Instance.ActResetCameraTarget();
-
             // プレイヤーのターンが終わったので、防御による反射回数の増加を元に戻し、バフのターンを進める
             BattleManager.ClearReflectBonus();
             BattleManager.TickPlayerBuffs();
 
+            // カメラの戻り先は次のウェーブの横マス数で変わるため、盤面の作り直しを始めてから戻す
+            var buildStage = MapManager.Instance.BuildStageFromCsv();
+            CameraManager.Instance.ActResetCameraTarget().Forget();
+
             await UniTask.WhenAll(
                 NextWaveView.Instance.ShowNextWave(),
-                MapManager.Instance.BuildStageFromCsv()
+                buildStage
             );
 
             GameClearManager.SetStageClearCondition(false);
