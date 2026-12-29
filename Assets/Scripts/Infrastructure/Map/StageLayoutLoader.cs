@@ -67,6 +67,36 @@ namespace EchoEdge.Infra.Map
             };
         }
 
+        /// <summary>
+        /// CSV の1行目の3列目から、盤面の横マス数を読み取ります。
+        /// 列が無い・空・数値でない場合は <see cref="MapManager.DefaultMapWidth"/>、範囲外の場合は範囲内に丸めた値を返します。
+        /// </summary>
+        public static int GetMapWidth(TextAsset csv)
+        {
+            // CSV が無いときのエラーは GetClearCondition / GetPlacements が出す
+            if (csv == null) return MapManager.DefaultMapWidth;
+
+            var lines = csv.text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) return MapManager.DefaultMapWidth;
+
+            var cols = lines[0].Split(',');
+            if (cols.Length < 3 || string.IsNullOrWhiteSpace(cols[2])) return MapManager.DefaultMapWidth;
+
+            if (!int.TryParse(cols[2].Trim(), out var width))
+            {
+                Debug.LogWarning($"StageLayout.csv の1行目の横マス数が不正なため、{MapManager.DefaultMapWidth} として扱います: {lines[0]}");
+                return MapManager.DefaultMapWidth;
+            }
+
+            var clamped = Mathf.Clamp(width, MapManager.MinMapWidth, MapManager.MaxMapWidth);
+            if (clamped != width)
+            {
+                Debug.LogWarning($"StageLayout.csv の1行目の横マス数 {width} が範囲外（{MapManager.MinMapWidth}〜{MapManager.MaxMapWidth}）のため、{clamped} として扱います");
+            }
+
+            return clamped;
+        }
+
         public static IReadOnlyList<StagePlacementData> GetPlacements(TextAsset csv, int mapHeight, int mapWidth)
         {
             var placements = new List<StagePlacementData>();
