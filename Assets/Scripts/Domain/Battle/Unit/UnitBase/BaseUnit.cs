@@ -13,7 +13,7 @@ using EchoEdge.Presenter.UI;
 namespace EchoEdge.Domain.Battle
 {
     [System.Serializable]
-    public class BaseUnit: IEnemyUnit, IDamagable, IForcedMoveReceiver
+    public class BaseUnit: IEnemyUnit, IDamagable, IForcedMoveReceiver, ITrapTarget
     {
         [SerializeField]
         private UnitPosition _position;
@@ -402,6 +402,9 @@ namespace EchoEdge.Domain.Battle
 
             }
 
+            // 移動中にトラップで倒れたら、移動後の行動はしない
+            if (IsDefeated) return;
+
             if (_battleStatus.MovePattern == MovePattern.After)
             {
                 // 行動をする
@@ -431,13 +434,75 @@ namespace EchoEdge.Domain.Battle
                 maxExclusive => UnityEngine.Random.Range(0, maxExclusive));
 
             // 経路を先頭から順に実行し、途中で失敗したら打ち切る。
+            // 1マス進むごとに、新しく入ったマスのトラップを発動する（同じ移動の中で同じトラップは1回だけ）。
+            var span = GetSize().FootprintSpan();
+            var activatedTraps = new HashSet<Trap>();
             foreach (var waypoint in path)
             {
+                var fromH = Height;
+                var fromW = Width;
                 if (!await mapManager.TryMoveUnitTo(this, waypoint.h, waypoint.w))
                 {
                     break;
                 }
+
+                await ActivateTrapsOnEnter(fromH, fromW, span, activatedTraps);
+                if (IsDefeated) break;
             }
+        }
+
+        /// <summary>
+        /// 移動で新しく入ったマス（移動前の占有マスに含まれないマス）にあるトラップを発動する
+        /// </summary>
+        /// <param name="fromH">移動前の基準マス（縦）</param>
+        /// <param name="fromW">移動前の基準マス（横）</param>
+        /// <param name="span">占有する1辺のマス数</param>
+        /// <param name="activated">この移動で発動済みのトラップ</param>
+        private async UniTask ActivateTrapsOnEnter(int fromH, int fromW, int span, HashSet<Trap> activated)
+        {
+            for (var dh = 0; dh < span; dh++)
+            {
+                for (var dw = 0; dw < span; dw++)
+                {
+                    var h = Height + dh;
+                    var w = Width + dw;
+                    var wasInside = h >= fromH && h < fromH + span && w >= fromW && w < fromW + span;
+                    if (wasInside) continue;
+                    if (!TrapManager.TryGetTrapAt(h, w, out var trap) || !activated.Add(trap)) continue;
+
+                    await trap.Activate(this);
+                    if (IsDefeated) return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// HP が 0 になって倒れているか
+        /// </summary>
+        private bool IsDefeated => _battleStatus != null && _battleStatus.HP <= 0;
+
+        /// <inheritdoc/>
+        public int MaxHP => _battleStatus?.MaxHP ?? 0;
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// 防御力を無視してダメージを受ける。<see cref="BattleStatus.SurviveLethal"/> のバフ中は HP1 で耐える。
+        /// トラップで倒れてもエナジーは入らない（プレイヤーの攻撃で倒したわけではないため）。経験値は通常どおり入る。
+        /// </remarks>
+        public async UniTask<(int damage, bool isDeath)> TakeTrapDamage(int amount)
+        {
+            if (_battleStatus == null || IsDefeated) return (0, false);
+
+            var result = await _battleStatus.DamageIgnoringDefend(amount, _battleStatus.SurviveLethal);
+
+            await ReflectDamageToView(result, showEnergy: false);
+
+            if (result.isDeath)
+            {
+                await Dead();
+            }
+
+            return result;
         }
 
         /// <summary>

@@ -41,7 +41,7 @@ namespace EchoEdge.App.Battle
         private readonly List<IUnit> _offBoardUnits = new();
 
         /// <summary>
-        /// 床ギミック（ワープホール・リエイムパッド）があるマス。床ギミックはマスを占有しない（敵は通過できる）が、
+        /// 床ギミック（ワープホール・リエイムパッド）とトラップがあるマス。これらはマスを占有しない（敵は通過できる）が、
         /// エナジーウォールの設置・ビルダーの壁・シーカーの召喚はできない。
         /// </summary>
         private readonly HashSet<(int h, int w)> _floorGimmickCells = new();
@@ -101,7 +101,7 @@ namespace EchoEdge.App.Battle
                     continue;
                 }
 
-                if (placement.objectKind.IsFloorGimmick())
+                if (placement.objectKind.IsFloorGimmick() || placement.objectKind == StageObjectKind.Trap)
                 {
                     _floorGimmickCells.Add((placement.height, placement.width));
                     continue;
@@ -129,6 +129,16 @@ namespace EchoEdge.App.Battle
             else if (placements.Any(p => p.objectKind.IsFloorGimmick()))
             {
                 Debug.LogWarning("FloorGimmickManager がシーンに配置されていないため、床ギミック（ワープホール・リエイムパッド）を置けません");
+            }
+
+            // トラップの本体・見た目・当たり判定を置く
+            if (TrapManager.Instance != null)
+            {
+                TrapManager.Instance.Build(placements.Where(p => p.objectKind == StageObjectKind.Trap), GetBasePos());
+            }
+            else if (placements.Any(p => p.objectKind == StageObjectKind.Trap))
+            {
+                Debug.LogWarning("TrapManager がシーンに配置されていないため、トラップを置けません");
             }
 
             // 敵撃破数以外の値（耐久ターン数、連続撃破数、ボスの敵ID）を必要とする条件はCSVの値を使う
@@ -203,8 +213,8 @@ namespace EchoEdge.App.Battle
         }
 
         /// <summary>
-        /// 指定マスに床ギミック（ワープホール・リエイムパッド）があるかどうか。
-        /// 床ギミックのマスには、エナジーウォール・ビルダーの壁・シーカーの召喚を置かない。
+        /// 指定マスに床ギミック（ワープホール・リエイムパッド）かトラップがあるかどうか。
+        /// これらのマスには、エナジーウォール・ビルダーの壁・シーカーの召喚を置かない。
         /// </summary>
         public bool HasFloorGimmickAt(int h, int w)
         {

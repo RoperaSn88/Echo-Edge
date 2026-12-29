@@ -44,6 +44,11 @@ namespace EchoEdge.Domain.Map
         public int pairId;
 
         /// <summary>
+        /// トラップの種類（<see cref="StageObjectKind.Trap"/> のときだけ使う）
+        /// </summary>
+        public TrapKinds trapKind;
+
+        /// <summary>
         /// エネミーフェーズに先頭から順に行う行動（ユニットのときだけ使う）。
         /// 空なら最初から、使い切った後は通常（ランダム）の行動をする。
         /// </summary>

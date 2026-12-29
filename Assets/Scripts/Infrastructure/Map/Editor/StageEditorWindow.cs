@@ -17,7 +17,7 @@ namespace EchoEdge.Infra.Map
 {
     /// <summary>
     /// ステージ（ウェーブ）構築用 CSV を割り当てて、盤面を byte の2次元配列として確認・編集するツール。
-    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵 / 4: トラップ（床ギミック）、下段は選んだマスの詳細。
+    /// 上段は盤面（0: 空 / 1: 壁 / 2: 斜面の壁 / 3: 敵 / 4: トラップ）、下段は選んだマスの詳細。
     /// 盤面の上の「←」「→」で、エネミーフェーズごとのユニットの移動をシミュレーションできる（バフは考慮しない）。
     /// </summary>
     public class StageEditorWindow : EditorWindow
@@ -47,6 +47,7 @@ namespace EchoEdge.Infra.Map
             public int level;
             public int angle;
             public int pairId;
+            public TrapKinds trapKind;
             public List<EnemyActionKinds> actions = new();
         }
 
@@ -77,15 +78,17 @@ namespace EchoEdge.Infra.Map
         private static readonly string[] CellKindLabels = { "0: 空", "1: 通常の壁", "2: スロープの壁", "3: 敵", "4: トラップ" };
 
         /// <summary>
-        /// トラップ（床ギミック）の種類と表示名。新しい床ギミックはここに足す
+        /// 「4: トラップ」の詳細欄で選べる種類。新しいトラップ・床ギミックはここに足す。
+        /// trapKind は kind が Trap のときだけ使う。先頭が、新しく置いたときの種類になる
         /// </summary>
-        private static readonly Dictionary<StageObjectKind, string> TrapNames = new()
+        private static readonly (StageObjectKind kind, TrapKinds trapKind, string name, string label)[] TrapOptions =
         {
-            { StageObjectKind.WarpHole, "ワープホール" },
-            { StageObjectKind.ReAimPad, "リエイムパッド" },
+            (StageObjectKind.Trap, TrapKinds.Laser, "レーザー", "レーザー (Laser)"),
+            (StageObjectKind.WarpHole, TrapKinds.Invalid, "ワープホール", "ワープホール (Warp)"),
+            (StageObjectKind.ReAimPad, TrapKinds.Invalid, "リエイムパッド", "リエイムパッド (ReAim)"),
         };
 
-        private static readonly StageObjectKind[] TrapKinds = TrapNames.Keys.ToArray();
+        private static readonly string[] TrapOptionLabels = TrapOptions.Select(o => o.label).ToArray();
 
         private static readonly string[] ActionLabels = { "攻撃 (Attack)", "スキル (Skill)", "なにもしない (None)" };
 
@@ -237,6 +240,7 @@ namespace EchoEdge.Infra.Map
                     level = data.level,
                     angle = StageLayoutLoader.GetSlopeAngle(data.slopeDirection),
                     pairId = data.pairId,
+                    trapKind = data.trapKind,
                     actions = new List<EnemyActionKinds>(data.actions),
                 });
             }
@@ -275,6 +279,9 @@ namespace EchoEdge.Infra.Map
                         break;
                     case StageObjectKind.ReAimPad:
                         builder.Append($"ReAimPad, {placement.h}, {placement.w}");
+                        break;
+                    case StageObjectKind.Trap:
+                        builder.Append($"Trap, {placement.h}, {placement.w}, {placement.trapKind}");
                         break;
                     case StageObjectKind.Unit:
                         builder.Append($"Unit, {placement.h}, {placement.w}, {placement.enemyKind}");
@@ -754,7 +761,7 @@ namespace EchoEdge.Infra.Map
                     case StageObjectKind.SlopeWall:
                         kind = CellKind.SlopeWall;
                         break;
-                    case var trapKind when trapKind.IsFloorGimmick():
+                    case var trapKind when IsTrapCell(trapKind):
                         kind = CellKind.Trap;
                         break;
                     case StageObjectKind.Unit when !placement.enemyKind.IsOffBoard():
@@ -1055,7 +1062,7 @@ namespace EchoEdge.Infra.Map
                     case StageObjectKind.SlopeWall:
                         DrawSlopeWallFields(target);
                         break;
-                    case var trapKind when trapKind.IsFloorGimmick():
+                    case var trapKind when IsTrapCell(trapKind):
                         DrawTrapFields(target);
                         break;
                     case StageObjectKind.Unit:
@@ -1124,18 +1131,32 @@ namespace EchoEdge.Infra.Map
         }
 
         /// <summary>
-        /// トラップ（床ギミック）の種類と、種類ごとの設定欄
+        /// 盤面で「4: トラップ」として扱う配置か（レーザーなどのトラップと床ギミック）
+        /// </summary>
+        private static bool IsTrapCell(StageObjectKind kind)
+        {
+            return kind == StageObjectKind.Trap || kind.IsFloorGimmick();
+        }
+
+        private static int GetTrapOptionIndex(Placement placement)
+        {
+            return Array.FindIndex(TrapOptions, o =>
+                o.kind == placement.kind && (o.kind != StageObjectKind.Trap || o.trapKind == placement.trapKind));
+        }
+
+        /// <summary>
+        /// トラップの種類と、種類ごとの設定欄
         /// </summary>
         private void DrawTrapFields(Placement placement)
         {
-            var labels = TrapKinds.Select(k => $"{TrapNames[k]} ({k})").ToArray();
-            var index = Array.IndexOf(TrapKinds, placement.kind);
+            var index = GetTrapOptionIndex(placement);
             using (new EditorGUI.DisabledScope(_turn != 0))
             {
-                var newIndex = EditorGUILayout.Popup("トラップ", Math.Max(0, index), labels);
+                var newIndex = EditorGUILayout.Popup("トラップ", Math.Max(0, index), TrapOptionLabels);
                 if (newIndex != index)
                 {
-                    placement.kind = TrapKinds[newIndex];
+                    placement.kind = TrapOptions[newIndex].kind;
+                    placement.trapKind = TrapOptions[newIndex].trapKind;
                     if (placement.kind == StageObjectKind.WarpHole) placement.pairId = SuggestWarpHolePairId(placement);
                     MarkDirty();
                 }
@@ -1148,6 +1169,9 @@ namespace EchoEdge.Infra.Map
                     break;
                 case StageObjectKind.ReAimPad:
                     EditorGUILayout.HelpBox("一閃が触れるとパッドの中心で止まり、そこから向きを選び直せます（残りの反射回数はそのまま）。", MessageType.None);
+                    break;
+                case StageObjectKind.Trap when placement.trapKind == TrapKinds.Laser:
+                    EditorGUILayout.HelpBox("触れた対象（一閃中のプレイヤー・移動でこのマスに入った敵）に、対象の最大HPの20%のダメージを与えます。", MessageType.None);
                     break;
             }
         }
@@ -1345,7 +1369,7 @@ namespace EchoEdge.Infra.Map
             {
                 StageObjectKind.Wall => CellKind.Wall,
                 StageObjectKind.SlopeWall => CellKind.SlopeWall,
-                var trapKind when trapKind.IsFloorGimmick() => CellKind.Trap,
+                var trapKind when IsTrapCell(trapKind) => CellKind.Trap,
                 _ => CellKind.Enemy,
             };
         }
@@ -1426,7 +1450,7 @@ namespace EchoEdge.Infra.Map
                 CellKind.Wall => new Placement { kind = StageObjectKind.Wall, h = h, w = w, enemyKind = EnemyKinds.Invalid },
                 CellKind.SlopeWall => new Placement { kind = StageObjectKind.SlopeWall, h = h, w = w, enemyKind = EnemyKinds.Invalid, angle = StageLayoutLoader.SlopeAngles[0] },
                 CellKind.Enemy => new Placement { kind = StageObjectKind.Unit, h = h, w = w, enemyKind = EnemyKinds.Skya },
-                CellKind.Trap => new Placement { kind = TrapKinds[0], h = h, w = w, enemyKind = EnemyKinds.Invalid, pairId = SuggestWarpHolePairId(null) },
+                CellKind.Trap => new Placement { kind = TrapOptions[0].kind, h = h, w = w, enemyKind = EnemyKinds.Invalid, trapKind = TrapOptions[0].trapKind },
                 _ => null,
             };
 
@@ -1538,7 +1562,8 @@ namespace EchoEdge.Infra.Map
         /// </summary>
         private static string GetTrapLabel(Placement placement)
         {
-            var name = TrapNames.TryGetValue(placement.kind, out var trapName) ? trapName : placement.kind.ToString();
+            var index = GetTrapOptionIndex(placement);
+            var name = index >= 0 ? TrapOptions[index].name : placement.kind.ToString();
             if (name.Length > 4) name = name.Substring(0, 4);
             return placement.kind == StageObjectKind.WarpHole ? $"{name}\n{placement.pairId}" : name;
         }
