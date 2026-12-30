@@ -249,6 +249,33 @@ namespace EchoEdge.App.Battle
             _reflectionCount = 0;
         }
 
+        /// <summary>
+        /// チップで得た、この一閃の間だけの攻撃力の加算値
+        /// </summary>
+        private static int _chipAttackBonus;
+
+        /// <summary>
+        /// チップで得た、この一閃の間だけの攻撃力の加算値
+        /// </summary>
+        public static int ChipAttackBonus => _chipAttackBonus;
+
+        /// <summary>
+        /// チップの効果で、この一閃の間だけ攻撃力を加算する（同じ一閃で複数取れば重なる）。
+        /// 取った後のヒットから反映される。
+        /// </summary>
+        public static void AddChipAttackBonus(int value)
+        {
+            _chipAttackBonus += value;
+        }
+
+        /// <summary>
+        /// チップによる攻撃力の加算を外す。一閃の開始時と終了時（元の位置へ戻る前）に呼ぶ。
+        /// </summary>
+        public static void ResetChipAttackBonus()
+        {
+            _chipAttackBonus = 0;
+        }
+
         /// <param name="attackTypeRate">攻撃種類ごとのダメージ倍率。反射攻撃を基準(1.0)とし、他の攻撃種類はこれより小さい値を渡して弱める。</param>
         public static async UniTask<(int damage, bool isDeath)> EnemyDamage(float attackTypeRate = 1.0f)
         {
@@ -271,8 +298,9 @@ namespace EchoEdge.App.Battle
             float comboMultiplier = DamageCalculationService.CalculateComboMultiplier(_combo);
             ComboPresenter.Instance?.SetCombo(_combo);
 
-            // 反射回数とコンボ数に応じて基礎攻撃へ加算する (攻撃力 + 3 * 反射回数 + 1 * (コンボ数 - 1))
-            int baseAttack = _playerStatus.Attack
+            // 反射回数とコンボ数に応じて基礎攻撃へ加算する (攻撃力 + チップ + 3 * 反射回数 + 1 * (コンボ数 - 1))
+            // チップの攻撃力加算は「攻撃力」に足す（めちゃくちゃ早い一閃には乗らない）
+            int baseAttack = _playerStatus.Attack + _chipAttackBonus
                 + ReflectionAttackBonusPerCount * _reflectionCount
                 + ComboAttackBonusPerCount * (_combo - 1);
 

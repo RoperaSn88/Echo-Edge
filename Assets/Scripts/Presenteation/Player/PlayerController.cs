@@ -7,6 +7,7 @@ using UnityEngine;
 using EchoEdge.App.Battle;
 using EchoEdge.Domain.Battle;
 using EchoEdge.Presenter.Battle;
+using EchoEdge.Presenter.UI;
 
 namespace EchoEdge.Presenter.Player
 {
@@ -145,6 +146,8 @@ namespace EchoEdge.Presenter.Player
             _isWaitingMoveStart = true;
             _pendingTriggers.Clear();
             _activatedTraps.Clear();
+            BattleManager.ResetChipAttackBonus();
+
             try
             {
                 await _currentAttackAction.ExecuteAsync(targetPos);
@@ -154,6 +157,7 @@ namespace EchoEdge.Presenter.Player
                 _canAttack = false;
                 _isWaitingMoveStart = false;
                 _pendingTriggers.Clear();
+                EndChipEffects();
             }
         }
 
@@ -165,6 +169,36 @@ namespace EchoEdge.Presenter.Player
             _canAttack = false;
             _isWaitingMoveStart = false;
             _pendingTriggers.Clear();
+            EndChipEffects();
+        }
+
+        /// <summary>
+        /// チップの効果（その一閃の間だけ）を外し、取得トーストを消す
+        /// </summary>
+        private static void EndChipEffects()
+        {
+            BattleManager.ResetChipAttackBonus();
+            ChipToastPresenter.Instance?.Hide();
+        }
+
+        /// <summary>
+        /// チップを取得できる一閃か。今は反射の剣（めちゃくちゃ早い一閃を除く）だけ
+        /// </summary>
+        private bool CanAcquireChip => _attackKind == PlayerAttackKinds.Reflect && !_isFlashAttack;
+
+        /// <summary>
+        /// 触れたコライダーがチップなら取得して true を返す（チップ以外なら false）。
+        /// チップを取得できない一閃でも、チップのコライダーなら true を返して攻撃の判定には渡さない。
+        /// </summary>
+        private bool TryHandleChip(Collider other)
+        {
+            if (!ChipManager.TryGetChip(other, out var chip)) return false;
+
+            if (CanAcquireChip && chip.TryAcquire())
+            {
+                ChipToastPresenter.Instance?.Show(chip.Effect?.ToastText);
+            }
+            return true;
         }
 
         /// <summary>
@@ -186,6 +220,9 @@ namespace EchoEdge.Presenter.Player
             {
                 if (other == null || !other.enabled || !other.gameObject.activeInHierarchy) continue;
                 HandleAttackTrigger(other);
+                
+                if (TryHandleChip(other)) continue;
+                _currentAttackAction?.OnTriggerEnter(other);
             }
         }
 
@@ -337,9 +374,13 @@ namespace EchoEdge.Presenter.Player
             if (_isWaitingMoveStart)
             {
                 // 移動開始まではダメージを与えず、移動開始時に判定する
+                // （チップは待機中に触れても取得しないが、移動開始時に重なっていれば取得する）
                 if (!_pendingTriggers.Contains(other)) _pendingTriggers.Add(other);
                 return;
             }
+            
+            if (TryHandleChip(other)) return;
+            
             HandleAttackTrigger(other);
         }
 
@@ -357,7 +398,7 @@ namespace EchoEdge.Presenter.Player
                 }
                 return;
             }
-
+            
             _currentAttackAction?.OnTriggerEnter(other);
         }
 

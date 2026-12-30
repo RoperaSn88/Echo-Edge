@@ -6,6 +6,7 @@ using EchoEdge.Domain.Battle;
 using EchoEdge.Domain.UI;
 using EchoEdge.Infra.Camera;
 using EchoEdge.Infra.Tutorial;
+using EchoEdge.Presenter.Battle;
 using EchoEdge.Presenter.UI;
 
 namespace EchoEdge.Domain.Phase
@@ -39,6 +40,9 @@ namespace EchoEdge.Domain.Phase
 
             _clickFlug = false;
 
+            // プレイヤーフェーズが終わったので、取られなかったチップを消す
+            ChipManager.ClearAllIfExists();
+
             // プレイヤーのターンが終わったので、防御による反射回数の増加を元に戻し、バフのターンを進める
             BattleManager.ClearReflectBonus();
             BattleManager.TickPlayerBuffs();
@@ -70,6 +74,12 @@ namespace EchoEdge.Domain.Phase
 
             // 防御による被ダメージ半減はこのエネミーフェーズまで
             BattleManager.EndDefend();
+
+            // エネミーフェーズの終了時に、次のプレイヤーフェーズで取れるチップを置く（クリア演出中は置かない）
+            if (!GameClearManager.IsGameClearSequenceRunning)
+            {
+                ChipManager.PlaceRandomIfExists();
+            }
             
             if (TutorialSaveManager.TryBeginTutorial(TutorialKinds.Final))
             {

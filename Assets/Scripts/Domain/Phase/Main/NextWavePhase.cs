@@ -4,6 +4,7 @@ using UnityEngine;
 using EchoEdge.App.Battle;
 using EchoEdge.Domain.UI;
 using EchoEdge.Infra.Camera;
+using EchoEdge.Presenter.Battle;
 using EchoEdge.Presenter.UI;
 
 namespace EchoEdge.Domain.Phase
@@ -18,10 +19,13 @@ namespace EchoEdge.Domain.Phase
             // プレイヤーのターンが終わったので、防御による反射回数の増加を元に戻し、バフのターンを進める
             BattleManager.ClearReflectBonus();
             BattleManager.TickPlayerBuffs();
-
+            
             // カメラの戻り先は次のウェーブの横マス数で変わるため、盤面の作り直しを始めてから戻す
             var buildStage = MapManager.Instance.BuildStageFromCsv();
             CameraManager.Instance.ActResetCameraTarget().Forget();
+            
+            // 前のウェーブのチップは持ち越さない
+            ChipManager.ClearAllIfExists();
 
             await UniTask.WhenAll(
                 NextWaveView.Instance.ShowNextWave(),
